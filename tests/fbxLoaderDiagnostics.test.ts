@@ -20,7 +20,7 @@ try {
   assert.equal(result.value, 'parsed');
   assert.equal(result.truncatedInfluenceGeometryCount, 2);
   assert.equal(forwarded.length, 3);
-  assert.equal(console.warn === originalWarn, false);
+  assert.equal(console.warn, forwardingWarn);
   console.log('FBX loader diagnostic capture tests passed.');
 } finally {
   console.warn = originalWarn;
