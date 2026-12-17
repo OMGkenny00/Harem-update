@@ -977,10 +977,13 @@ export const SanctuaryViewport = forwardRef<
         if (inst.isFromPool) {
           resetPooledAvatarToggles(inst.modelId);
         } else {
-          inst.toggles.forEach((it) => {
-            applyToggleNumericValue(inst, it, it.supportsSlider ? 0 : 1);
+          inst.toggles.forEach((it, index) => {
+            const defaultValue =
+              inst.defaultToggleValues[index] ?? (it.supportsSlider ? 0 : 1);
+            applyToggleNumericValue(inst, it, defaultValue);
           });
         }
+        saveModelTogglePreset(inst.modelId, inst.toggles);
         refreshVrMenu();
       },
       onSetMode: (instanceId, mode: CharacterPhysicsMode) => {
