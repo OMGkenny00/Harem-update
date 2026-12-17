@@ -3,6 +3,7 @@ import {
   getHumanoidBoneSide,
   normalizeHumanoidBoneLabel,
   selectBestHumanoidBoneCandidate,
+  selectBestHumanoidSkeletonCandidate,
 } from '../src/engine/humanoidBoneNames';
 
 const sideCases: Array<[string, 'left' | 'right' | null]> = [
@@ -78,8 +79,8 @@ const bodySkeleton = { name: 'body-skeleton' };
 const clothingSkeleton = { name: 'clothing-skeleton' };
 assert.equal(
   selectBestHumanoidSkeletonCandidate([
-    { value: clothingSkeleton, mappedRoleCount: 16, isBodyMesh: false, vertexCount: 24000, boneCount: 220 },
-    { value: bodySkeleton, mappedRoleCount: 16, isBodyMesh: true, vertexCount: 18000, boneCount: 220 },
+    { value: clothingSkeleton, mappedRoleCount: 16, isBodyMesh: false, vertexCount: 24000, boneCount: 220, stableKey: 'clothing' },
+    { value: bodySkeleton, mappedRoleCount: 16, isBodyMesh: true, vertexCount: 18000, boneCount: 220, stableKey: 'body' },
   ]),
   bodySkeleton,
   'the body mesh wins when skeleton role coverage is equal'
@@ -88,8 +89,8 @@ assert.equal(
 const completeSkeleton = { name: 'complete-skeleton' };
 assert.equal(
   selectBestHumanoidSkeletonCandidate([
-    { value: bodySkeleton, mappedRoleCount: 8, isBodyMesh: true, vertexCount: 30000, boneCount: 220 },
-    { value: completeSkeleton, mappedRoleCount: 16, isBodyMesh: false, vertexCount: 12000, boneCount: 220 },
+    { value: bodySkeleton, mappedRoleCount: 8, isBodyMesh: true, vertexCount: 30000, boneCount: 220, stableKey: 'body' },
+    { value: completeSkeleton, mappedRoleCount: 16, isBodyMesh: false, vertexCount: 12000, boneCount: 220, stableKey: 'complete' },
   ]),
   completeSkeleton,
   'complete humanoid role coverage beats a larger but incomplete mesh'
@@ -97,8 +98,8 @@ assert.equal(
 
 assert.equal(
   selectBestHumanoidSkeletonCandidate([
-    { value: {}, mappedRoleCount: 12, isBodyMesh: false, vertexCount: 10000, boneCount: 200 },
-    { value: {}, mappedRoleCount: 12, isBodyMesh: false, vertexCount: 10000, boneCount: 200 },
+    { value: {}, mappedRoleCount: 12, isBodyMesh: false, vertexCount: 10000, boneCount: 200, stableKey: 'a' },
+    { value: {}, mappedRoleCount: 12, isBodyMesh: false, vertexCount: 10000, boneCount: 200, stableKey: 'b' },
   ]),
   null,
   'identical skeleton candidates remain ambiguous'
