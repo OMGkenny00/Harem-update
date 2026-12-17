@@ -27,6 +27,7 @@ export interface VrcFuryParseResult {
   componentsScanned: number;
   unsupportedControls: number;
   ignoredControls: number;
+  managedReferenceClassNames: string[];
 }
 
 interface ManagedReferenceEntry {
@@ -265,6 +266,7 @@ export function parseVrcFuryToggleComponents(
   let componentsScanned = 0;
   let unsupportedControls = 0;
   let ignoredControls = 0;
+  const managedReferenceClassNames = new Set<string>();
 
   const componentBlocks = unityYaml.split(/^--- !u!114 &/m);
   for (let i = 1; i < componentBlocks.length; i++) {
@@ -283,6 +285,9 @@ export function parseVrcFuryToggleComponents(
     const componentId = componentText.match(/^\s*(\d+)/)?.[1] ?? String(i);
 
     const references = parseManagedReferences(componentText);
+    for (const entry of references.values()) {
+      managedReferenceClassNames.add(`${entry.namespace}.${entry.className}`);
+    }
     if (references.size === 0) continue;
     managedReferenceComponentsFound++;
 
@@ -519,6 +524,7 @@ export function parseVrcFuryToggleComponents(
     componentsScanned,
     unsupportedControls,
     ignoredControls,
+    managedReferenceClassNames: Array.from(managedReferenceClassNames).sort(),
   };
 }
 
