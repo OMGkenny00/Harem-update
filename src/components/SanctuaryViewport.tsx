@@ -11,6 +11,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   acquireAvatarAssetForSpawn,
   applyToggleItemValueToScene,
+  evictPreloadedModel,
   getStoredModel,
   preloadModelById,
   resetPooledAvatarToggles,
@@ -262,6 +263,7 @@ export const SanctuaryViewport = forwardRef<
       desiredPos?: THREE.Vector3;
       scale?: number;
       mode?: CharacterPhysicsMode;
+      forceFresh?: boolean;
     }
   ) => {
     const eng = engineRef.current;
@@ -282,7 +284,8 @@ export const SanctuaryViewport = forwardRef<
             engineRef.current.spawningStatus = msg;
             engineRef.current.refreshVrMenu();
           }
-        }
+        },
+        spawnOptions?.forceFresh ?? false
       );
 
       const activeTheme =
@@ -812,7 +815,10 @@ export const SanctuaryViewport = forwardRef<
 
         void (async () => {
           try {
-            await updateUnityPackageSelection(modelId, nextSelection);
+            await updateUnityPackageSelection(modelId, nextSelection, {
+              preserveActiveAsset: true,
+              invalidateWhenReleased: true,
+            });
             packageSelectionOverrides.set(
               modelId,
               nextSelection.mode === 'single' ? (nextSelection.assetName ?? null) : null
@@ -821,13 +827,17 @@ export const SanctuaryViewport = forwardRef<
               desiredPos,
               scale: desiredScale,
               mode: desiredMode,
+              forceFresh: true,
             });
 
             const latest = engineRef.current;
             if (!latest) return;
             const newInstanceId = latest.selectedInstanceId;
             if (!newInstanceId || newInstanceId === oldInstanceId) {
-              await updateUnityPackageSelection(modelId, previousSelection);
+              await updateUnityPackageSelection(modelId, previousSelection, {
+                preserveActiveAsset: true,
+                invalidateWhenReleased: false,
+              });
               packageSelectionOverrides.set(
                 modelId,
                 previousSelection.mode === 'single' ? (previousSelection.assetName ?? null) : null
@@ -848,7 +858,10 @@ export const SanctuaryViewport = forwardRef<
             console.error('Failed to switch UnityPackage body in VR:', error);
             propsRef.current.onErrorNotice('Could not switch this avatar body. The previous body has been kept.');
             try {
-              await updateUnityPackageSelection(modelId, previousSelection);
+              await updateUnityPackageSelection(modelId, previousSelection, {
+                preserveActiveAsset: true,
+                invalidateWhenReleased: false,
+              });
             } catch {
               // Keep the original scene instance even if storage rollback fails.
             }
