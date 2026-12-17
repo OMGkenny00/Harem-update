@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main, "fix/**"]
+    branches: [main, "fix/**", "feat/**"]
 
 jobs:
   validate:
@@ -25,6 +25,9 @@ jobs:
 
       - name: TypeScript validation
         run: npm run lint
+
+      - name: VRCFury importer tests
+        run: npm run test:vrcfury
 
       - name: Production build
         run: npm run build

@@ -2,6 +2,7 @@ import { VRM, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import { ungzip } from 'pako';
 import * as THREE from 'three';
 import { logDiagnostic } from './diagnostics';
+import { normalizeExclusiveToggleGroups, parseVrcFuryToggleComponents } from './vrcfuryImport';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { TGALoader } from 'three/addons/loaders/TGALoader.js';
@@ -308,7 +309,21 @@ export async function mergeStoredModels(
     Object.assign(mergedAux, sec.auxFiles);
     if (sec.materialBindings) Object.assign(mergedMats, sec.materialBindings);
     (sec.vrcControls ?? []).forEach((c) => {
-      if (!vrcById.has(c.id)) vrcById.set(c.id, c);
+      let id = c.id;
+      let label = c.label;
+      if (vrcById.has(id)) {
+        // Different imported avatars can generate the same local control ID.
+        // Preserve both controls instead of silently dropping the secondary avatar's toggle.
+        const namespace = normalizeMatKey(sec.name) || sec.id;
+        const baseId = namespace + ':' + c.id;
+        id = baseId;
+        let suffix = 2;
+        while (vrcById.has(id)) {
+          id = baseId + '_' + suffix++;
+        }
+        label = c.label + ' (' + sec.name + ')';
+      }
+      vrcById.set(id, { ...c, id, label });
     });
     (sec.prefabHiddenMeshes ?? []).forEach((n) => hiddenSet.add(n));
     (sec.prefabActiveMeshes ?? []).forEach((n) => activeSet.add(n));
@@ -621,6 +636,8 @@ interface PrefabSummary {
   activeNames: Set<string>;
   physBoneNames: Set<string>;
   modularControls: VrcExtractedControl[];
+  vrcFuryControls: VrcExtractedControl[];
+  vrcMenuRoots: Array<{ guid: string; prefix: string }>;
   unityConstraints?: UnityPackageConstraints;
 }
 
@@ -641,6 +658,27 @@ function parseMetaRecycleNames(metaText: string): Map<string, string> {
     }
   }
   return map;
+}
+
+function readUnityYamlScalar(text: string, key: string): string | undefined {
+  for (const line of text.split(/\r?\n/)) {
+    const match = line.match(/^\s*([A-Za-z0-9_]+):\s*(.*?)\s*$/);
+    if (match && match[1] === key) {
+      return match[2].trim().replace(/^['"]|['"]$/g, '');
+    }
+  }
+  return undefined;
+}
+
+function readUnityYamlBool(text: string, key: string, fallback = false): boolean {
+  const value = readUnityYamlScalar(text, key);
+  if (value === undefined) return fallback;
+  return /^(?:1|true|yes)$/i.test(value);
+}
+
+function isUnsupportedAvatarMenuPath(value: string): boolean {
+  // GoGo Loco is a separate VRChat locomotion/pose system, not an avatar appearance toggle.
+  return /gogoloco|go[\s_-]*go[\s_-]*loco/i.test(value);
 }
 
 interface UnityYamlAsset {
@@ -667,6 +705,7 @@ function parseUnityPrefabs(
   prefabAssets: UnityYamlAsset[],
   sceneAssets: UnityYamlAsset[],
   fbxFileIdToNameByGuid: Map<string, Map<string, string>>,
+  animByGuid: Map<string, string>,
   packageFilename = ''
 ): PrefabSummary {
   const referencedModelGuids = new Set<string>();
@@ -674,6 +713,8 @@ function parseUnityPrefabs(
   const activeNames = new Set<string>();
   const physBoneNames = new Set<string>();
   const modularControls: VrcExtractedControl[] = [];
+  const vrcFuryControls: VrcExtractedControl[] = [];
+  const vrcMenuRoots: Array<{ guid: string; prefix: string }> = [];
   const jointSpecs: UnityJointConstraintSpec[] = [];
   const physBoneSpecByRoot = new Map<string, UnityPhysBoneConstraintSpec>();
   const transformSpecs: UnityTransformConstraintSpec[] = [];
@@ -1056,6 +1097,7 @@ function parseUnityPrefabs(
     }
 
     const rbIdToName = new Map<string, string>();
+    const rendererIdToName = new Map<string, string>();
     const rbBlocks = text.split(/^--- !u!54 &/m);
     for (let i = 1; i < rbBlocks.length; i++) {
       const blk = rbBlocks[i];
@@ -1066,6 +1108,19 @@ function parseUnityPrefabs(
         if (goName) rbIdToName.set(idM[1], goName);
       }
     }
+    // MeshRenderer (23) and SkinnedMeshRenderer (137) references are used by
+    // VRCFury BlendShapeAction when it targets only one renderer.
+    for (const classId of ['23', '137']) {
+      const rendererBlocks = text.split(new RegExp(`^--- !u!${classId} &`, 'm'));
+      for (let i = 1; i < rendererBlocks.length; i++) {
+        const blk = rendererBlocks[i].split(/^--- !u!/m)[0];
+        const idM = blk.match(/^(\d+)/);
+        const goRefM = blk.match(/m_GameObject:\s*\{fileID:\s*(\d+)\}/);
+        if (!idM || !goRefM) continue;
+        const goName = goIdToName.get(goRefM[1]);
+        if (goName) rendererIdToName.set(idM[1], goName);
+      }
+    }
 
     const resolveObjRef = (fileId: string, guid?: string): string | undefined => {
       if (!fileId || fileId === '0') return undefined;
@@ -1073,7 +1128,7 @@ function parseUnityPrefabs(
         const gName = fbxFileIdToNameByGuid.get(guid.toLowerCase())?.get(fileId);
         if (gName) return gName;
       }
-      return rbIdToName.get(fileId) ?? trIdToName.get(fileId) ?? goIdToName.get(fileId);
+      return rendererIdToName.get(fileId) ?? rbIdToName.get(fileId) ?? trIdToName.get(fileId) ?? goIdToName.get(fileId);
     };
 
     const readNumField = (blk: string, key: string): number | undefined => {
@@ -1299,8 +1354,48 @@ function parseUnityPrefabs(
       parseTransformConstraintBlocks('1818360611', 'lookAt');
       parseTransformConstraintBlocks('1818360610', 'scale');
 
-      // Extract Modular Avatar ObjectToggle / MenuItem definitions if present on prefabs
-      const maObjToggles = text.split(/^--- !u!114 &/m);
+      // VRCFury stores each feature in a SerializeReference graph. Read Toggle actions
+      // and Full Controller menu assets directly from that graph.
+      const componentBlocks = text.split(/^--- !u!114 &/m);
+      const vrcFuryResult = parseVrcFuryToggleComponents(text, {
+        assetGuid: item.guid,
+        resolveObjectRef: resolveObjRef,
+        resolveAnimationTargets: (guid) => {
+          const animationText = animByGuid.get(guid);
+          return animationText ? parseUnityAnimTargets(animationText) : [];
+        },
+        isInitiallyActive: (targetName) =>
+          activeNames.has(targetName) && !hiddenNames.has(targetName),
+        classifyCategory: (rawName, folderHint, supportsSlider) =>
+          classifyToggleCategory(supportsSlider ? 'blendshape' : 'mesh', rawName, folderHint),
+        isUnsupportedMenuPath: isUnsupportedAvatarMenuPath,
+        shouldIncludeComponent: (componentText) => {
+          const componentGoRef = componentText.match(
+            /m_GameObject:\s*\{fileID:\s*(\d+)\}/
+          );
+          if (!componentGoRef) return true;
+          const componentTransform = goToTr.get(componentGoRef[1]);
+          return !componentTransform ||
+            (isInWinningSubtree(componentTransform) && isTrEffectiveActive(componentTransform));
+        },
+      });
+      if (vrcFuryResult.controls.length > 0) {
+        vrcFuryControls.push(...vrcFuryResult.controls);
+      }
+      if (vrcFuryResult.menuRoots.length > 0) {
+        vrcMenuRoots.push(...vrcFuryResult.menuRoots);
+      }
+      if (vrcFuryResult.componentsScanned > 0) {
+        logDiagnostic('info', 'vrcfury', 'VRCFury toggle features extracted', {
+          componentCount: vrcFuryResult.componentsScanned,
+          toggleCount: vrcFuryResult.controls.length,
+          unsupportedControls: vrcFuryResult.unsupportedControls,
+          ignoredControls: vrcFuryResult.ignoredControls,
+        });
+      }
+
+      // Extract Modular Avatar ObjectToggle / MenuItem definitions if present on prefabs.
+      const maObjToggles = componentBlocks;
       for (let i = 1; i < maObjToggles.length; i++) {
         const blk = maObjToggles[i];
         if (!/m_Objects:|PortableControl:|isDefault:|automaticValue:/i.test(blk)) continue;
@@ -1364,6 +1459,8 @@ function parseUnityPrefabs(
     activeNames,
     physBoneNames,
     modularControls,
+    vrcFuryControls,
+    vrcMenuRoots,
     unityConstraints,
   };
 }
@@ -1371,6 +1468,8 @@ function parseUnityPrefabs(
 function parseUnityAnimTargets(animText: string): VrcActionTarget[] {
   const targets: VrcActionTarget[] = [];
   const curveBlocks = animText.split(/-\s*curve:\s*\r?\n/);
+  const normalizeWeight = (value: number): number =>
+    value > 1.5 ? Math.max(0, Math.min(1, value / 100)) : Math.max(0, Math.min(1, value));
 
   for (let i = 1; i < curveBlocks.length; i++) {
     const blk = curveBlocks[i];
@@ -1381,31 +1480,31 @@ function parseUnityAnimTargets(animText: string): VrcActionTarget[] {
     const attr = attrM[1].trim().replace(/^['"]|['"]$/g, '');
     const rawPath = (pathM ? pathM[1] : '').trim().replace(/^['"]|['"]$/g, '');
     const leafName = getBaseName(rawPath);
+    const curveStart = blk.indexOf('m_Curve:');
+    const curveText = curveStart >= 0 ? blk.slice(curveStart) : '';
+    const values = Array.from(curveText.matchAll(/^\s*value:\s*([\d.eE+-]+)/gm))
+      .map((match) => Number(match[1]))
+      .filter(Number.isFinite);
+    if (values.length === 0) continue;
 
-    // Grab first keyframe value: `value: <num>` inside m_Curve
-    const valM = blk.match(/m_Curve:[\s\S]{0,400}?\bvalue:\s*([\d.eE+-]+)/);
-    if (!valM) continue;
-    const val = parseFloat(valM[1]);
-    if (!Number.isFinite(val)) continue;
+    const firstValue = values[0];
+    const lastValue = values[values.length - 1];
 
     if ((attr === 'm_IsActive' || attr === 'm_Enabled') && leafName) {
-      const isOn = val > 0.5 ? 1 : 0;
-      targets.push({
-        type: 'mesh',
-        targetName: leafName,
-        onValue: isOn,
-        offValue: isOn === 1 ? 0 : 1,
-      });
+      const onValue = lastValue > 0.5 ? 1 : 0;
+      const offValue = firstValue !== lastValue ? (firstValue > 0.5 ? 1 : 0) : 1 - onValue;
+      targets.push({ type: 'mesh', targetName: leafName, onValue, offValue });
     } else if (attr.startsWith('blendShape.')) {
       const shapeName = attr.slice('blendShape.'.length).trim();
       if (shapeName) {
-        // Unity stores blendShape weights in 0..100 scale
-        const normVal = val > 1.5 ? Math.min(1, val / 100) : Math.max(0, val);
+        const onValue = normalizeWeight(lastValue);
+        const offValue = firstValue !== lastValue ? normalizeWeight(firstValue) : (onValue > 0.5 ? 0 : 1);
         targets.push({
           type: 'blendshape',
           targetName: shapeName,
-          onValue: normVal,
-          offValue: normVal > 0.5 ? 0 : 1,
+          onValue,
+          offValue,
+          rendererName: leafName || undefined,
         });
       }
     }
@@ -1538,7 +1637,8 @@ function parseVrcExpressionDefaults(
 function parseVrcExpressionsMenus(
   assetTextsByGuid: Map<string, { pathname: string; text: string }>,
   rootMenuGuid: string | undefined,
-  paramToActions: Map<string, VrcActionTarget[]>
+  paramToActions: Map<string, VrcActionTarget[]>,
+  additionalMenuRoots: Array<{ guid: string; prefix: string }> = []
 ): VrcExtractedControl[] {
   const paramDefaults = parseVrcExpressionDefaults(assetTextsByGuid);
   const menuAssets = new Map<string, string>();
@@ -1557,8 +1657,9 @@ function parseVrcExpressionsMenus(
   const seenKeys = new Set<string>();
 
   const walkMenu = (guid: string, folderHint: string, depth: number) => {
-    if (depth > 6 || visitedMenus.has(guid)) return;
-    visitedMenus.add(guid);
+    const visitKey = guid + '::' + folderHint;
+    if (depth > 6 || visitedMenus.has(visitKey)) return;
+    visitedMenus.add(visitKey);
     const yaml = menuAssets.get(guid);
     if (!yaml) return;
 
@@ -1588,19 +1689,16 @@ function parseVrcExpressionsMenus(
         continue;
       }
 
-      // Support Toggle(2/102), Button(1/101), RadialPuppet(5/201), TwoAxis/FourAxisPuppet(4/104/105)
-      if (!paramName && ctrlType !== 2 && ctrlType !== 102) continue;
-      const valKey = paramName ? `${paramName}==${Math.round(ctrlVal)}` : '';
-      const targets =
-        (valKey ? paramToActions.get(valKey) : undefined) ??
-        (paramName ? paramToActions.get(paramName) : undefined) ??
-        [];
-      const supportsSlider =
-        ctrlType === 4 ||
-        ctrlType === 5 ||
-        ctrlType === 104 ||
-        ctrlType === 105 ||
-        ctrlType === 201;
+      // Persistent Toggle and single-parameter Radial Puppet are supported by this runtime.
+      // Momentary Buttons and multi-axis puppets have different interaction semantics and are skipped.
+      const isToggle = ctrlType === 2 || ctrlType === 102;
+      const supportsSlider = ctrlType === 5 || ctrlType === 201;
+      if (!isToggle && !supportsSlider) continue;
+      if (!paramName) continue;
+      if (isUnsupportedAvatarMenuPath(folderHint + ' ' + label)) continue;
+      const valKey = paramName + '==' + Math.round(ctrlVal);
+      const targets = paramToActions.get(valKey) ?? paramToActions.get(paramName) ?? [];
+      if (targets.length === 0) continue;
       const key = `${folderHint}::${label}::${paramName}::${Math.round(ctrlVal)}`;
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
@@ -1624,16 +1722,7 @@ function parseVrcExpressionsMenus(
         category,
         supportsSlider,
         defaultValue: initMatchVal,
-        targets: targets.length > 0
-          ? targets
-          : [
-              {
-                type: supportsSlider ? 'blendshape' : 'mesh',
-                targetName: paramName || label,
-                onValue: 1,
-                offValue: 0,
-              },
-            ],
+        targets,
       });
     }
   };
@@ -1641,7 +1730,10 @@ function parseVrcExpressionsMenus(
   if (rootMenuGuid && menuAssets.has(rootMenuGuid)) {
     walkMenu(rootMenuGuid, '', 0);
   }
-  // If rootMenu wasn't linked or missed submenus, pick top-level menus too
+  for (const root of additionalMenuRoots) {
+    if (menuAssets.has(root.guid)) walkMenu(root.guid, root.prefix, 0);
+  }
+  // If root menu references were unavailable, inspect top-level menus as a conservative fallback.
   if (results.length === 0) {
     for (const guid of menuAssets.keys()) {
       walkMenu(guid, '', 0);
@@ -1855,6 +1947,7 @@ async function extractMergedUnityPackage(
     prefabAssets,
     sceneAssets,
     fbxFileIdToNameByGuid,
+    animByGuid,
     packageFilename
   );
   const paramToActions = parseUnityControllerBindings(controllerTexts, animByGuid);
@@ -1862,9 +1955,11 @@ async function extractMergedUnityPackage(
     ...parseVrcExpressionsMenus(
       assetTextsByGuid,
       prefabInfo.rootMenuGuid,
-      paramToActions
+      paramToActions,
+      prefabInfo.vrcMenuRoots
     ),
     ...prefabInfo.modularControls,
+    ...prefabInfo.vrcFuryControls,
   ];
 
   // 4) Filter utility-only FBXs & prioritize primary model while keeping ALL real character/outfit/hair models merged
@@ -4541,6 +4636,7 @@ export async function loadAvatarFromRecord(
   const meshesById = new Map<string, THREE.Object3D[]>();
   const blendshapesById = new Map<string, BlendshapeBinding[]>();
   const meshNameIndex = new Map<string, THREE.Object3D[]>();
+  const meshTargetNamesByNormalized = new Map<string, string>();
   const shapeNameIndex = new Map<string, BlendshapeBinding[]>();
   const vrmExprIndex = new Map<string, string>();
   const validShapeSet = new Set<string>();
@@ -4627,8 +4723,22 @@ export async function loadAvatarFromRecord(
         if (!meshesById.has(meshId)) meshesById.set(meshId, []);
         meshesById.get(meshId)!.push(obj);
 
-        if (!meshNameIndex.has(nk)) meshNameIndex.set(nk, []);
-        meshNameIndex.get(nk)!.push(obj);
+        // Index named ancestors as well as the renderer itself. VRCFury and Modular Avatar
+        // often toggle a parent GameObject containing several renderers.
+        let targetNode: THREE.Object3D | null = obj;
+        while (targetNode && targetNode !== innerRoot) {
+          const targetName = targetNode.name?.trim();
+          const targetKey = normalizeMatKey(targetName || '');
+          if (targetKey) {
+            if (!meshNameIndex.has(targetKey)) meshNameIndex.set(targetKey, []);
+            const targetList = meshNameIndex.get(targetKey)!;
+            if (!targetList.includes(obj)) targetList.push(obj);
+            if (!meshTargetNamesByNormalized.has(targetKey)) {
+              meshTargetNamesByNormalized.set(targetKey, targetName!);
+            }
+          }
+          targetNode = targetNode.parent;
+        }
         if (!seenMeshes.has(meshId)) {
           seenMeshes.add(meshId);
           allMeshesForCount.push(rawName);
@@ -4719,17 +4829,32 @@ export async function loadAvatarFromRecord(
         if (t.type === 'mesh') {
           const hitMeshes = meshNameIndex.get(nk);
           if (hitMeshes && hitMeshes.length > 0) {
-            const actualName = hitMeshes[0].name;
+            const actualName = meshTargetNamesByNormalized.get(nk) ?? hitMeshes[0].name;
+            const groupId = 'mesh:' + actualName;
+            if (!meshesById.has(groupId)) meshesById.set(groupId, hitMeshes.slice());
             resolvedTargets.push({ ...t, targetName: actualName });
-            coveredMeshIds.add(`mesh:${actualName}`);
+            coveredMeshIds.add(groupId);
+            // Do not also expose one fallback toggle for every renderer already controlled by this group action.
+            hitMeshes.forEach((mesh) => coveredMeshIds.add('mesh:' + mesh.name));
           }
         } else {
-          const hitShapes = shapeNameIndex.get(nk);
+          let hitShapes = shapeNameIndex.get(nk);
+          if (hitShapes && t.rendererName) {
+            const rendererMeshes = meshNameIndex.get(normalizeMatKey(t.rendererName)) ?? [];
+            if (rendererMeshes.length > 0) {
+              const rendererObjects = new Set(rendererMeshes);
+              hitShapes = hitShapes.filter((binding) => rendererObjects.has(binding.mesh));
+              const scopedMeshId = 'mesh:' + t.rendererName;
+              if (!meshesById.has(scopedMeshId)) {
+                meshesById.set(scopedMeshId, rendererMeshes.slice());
+              }
+            }
+          }
           if (hitShapes && hitShapes.length > 0) {
             const actualShape = hitShapes[0].key;
             resolvedTargets.push({ ...t, targetName: actualShape });
             coveredShapeIds.add(`bs:${actualShape}`);
-          } else {
+          } else if (!t.rendererName) {
             const exprName = vrmExprIndex.get(nk);
             if (exprName) {
               resolvedTargets.push({ ...t, targetName: exprName });
@@ -4738,10 +4863,14 @@ export async function loadAvatarFromRecord(
         }
       }
 
-      if (resolvedTargets.length === 0) continue;
+      const standaloneExclusiveOff =
+        ctrl.source === 'vrcfury' &&
+        Boolean(ctrl.exclusiveOffState) &&
+        (ctrl.exclusiveTags?.length ?? 0) > 0;
+      if (resolvedTargets.length === 0 && !standaloneExclusiveOff) continue;
 
       const firstT = resolvedTargets[0];
-      if (firstT.type === 'mesh') {
+      if (firstT?.type === 'mesh') {
         const allCore = resolvedTargets.every((t) => isCoreAnatomicalMesh(t.targetName));
         if (
           !ctrl.supportsSlider &&
@@ -4762,6 +4891,42 @@ export async function loadAvatarFromRecord(
           }
         }
       }
+
+      // Apply the control's declared default state before outfit-layer conflict resolution.
+      // The serialized prefab may leave a target inactive because the avatar build process
+      // expects the animator/menu to apply defaultOn when the avatar loads.
+      const defaultValue = Math.max(0, Math.min(1, ctrl.defaultValue));
+      for (const target of resolvedTargets) {
+        const targetValue = ctrl.supportsSlider
+          ? THREE.MathUtils.lerp(target.offValue, target.onValue, defaultValue)
+          : defaultValue > 0.02
+            ? target.onValue
+            : target.offValue;
+        if (target.type === 'mesh') {
+          meshesById.get('mesh:' + target.targetName)?.forEach((mesh) => {
+            mesh.visible = targetValue > 0.5;
+          });
+        } else {
+          let bindings = blendshapesById.get('bs:' + target.targetName);
+          if (bindings && target.rendererName) {
+            const rendererMeshes = meshesById.get('mesh:' + target.rendererName) ?? [];
+            if (rendererMeshes.length > 0) {
+              const rendererObjects = new Set(rendererMeshes);
+              bindings = bindings.filter((binding) => rendererObjects.has(binding.mesh));
+            }
+          }
+          if (bindings && bindings.length > 0) {
+            bindings.forEach((binding) => {
+              if (binding.mesh.morphTargetInfluences) {
+                binding.mesh.morphTargetInfluences[binding.index] = targetValue;
+              }
+            });
+          } else if (!target.rendererName && vrm?.expressionManager) {
+            vrm.expressionManager.setValue(target.targetName, targetValue);
+          }
+        }
+      }
+
       pendingVrcControls.push({ ctrl, resolvedTargets });
     }
   }
@@ -4772,13 +4937,20 @@ export async function loadAvatarFromRecord(
   for (const { ctrl, resolvedTargets } of pendingVrcControls) {
     let initVal = ctrl.defaultValue;
     const firstT = resolvedTargets[0];
-    if (firstT.type === 'mesh') {
+    if (ctrl.source !== 'vrcfury' && firstT?.type === 'mesh') {
       const mList = meshesById.get(`mesh:${firstT.targetName}`);
       if (mList && mList.length > 0) {
         initVal = mList[0].visible === (firstT.onValue > 0.5) ? 1 : 0;
       }
-    } else {
-      const bList = blendshapesById.get(`bs:${firstT.targetName}`);
+    } else if (ctrl.source !== 'vrcfury' && firstT?.type === 'blendshape') {
+      let bList = blendshapesById.get(`bs:${firstT.targetName}`);
+      if (bList && firstT.rendererName) {
+        const rendererMeshes = meshNameIndex.get(normalizeMatKey(firstT.rendererName)) ?? [];
+        if (rendererMeshes.length > 0) {
+          const rendererObjects = new Set(rendererMeshes);
+          bList = bList.filter((binding) => rendererObjects.has(binding.mesh));
+        }
+      }
       if (bList && bList.length > 0 && bList[0].mesh.morphTargetInfluences) {
         initVal = Math.max(
           0,
@@ -4792,11 +4964,15 @@ export async function loadAvatarFromRecord(
       kind: 'vrc',
       category: ctrl.category,
       label: ctrl.label,
-      targetName: firstT.targetName,
+      targetName: firstT?.targetName ?? ctrl.label,
       active: initVal > 0.02,
       value: initVal,
       supportsSlider: ctrl.supportsSlider,
       vrcTargets: resolvedTargets,
+      folderHint: ctrl.folderHint,
+      defaultValue: ctrl.defaultValue,
+      exclusiveTags: ctrl.exclusiveTags,
+      exclusiveOffState: ctrl.exclusiveOffState,
     });
   }
 
@@ -4817,6 +4993,7 @@ export async function loadAvatarFromRecord(
       active: visible,
       value: visible ? 1 : 0,
       supportsSlider: false,
+      defaultValue: visible ? 1 : 0,
     });
   });
 
@@ -4835,6 +5012,7 @@ export async function loadAvatarFromRecord(
         active: v > 0.02,
         value: v,
         supportsSlider: true,
+        defaultValue: v,
       });
     });
   }
@@ -4872,6 +5050,7 @@ export async function loadAvatarFromRecord(
         active: v > 0.02,
         value: v,
         supportsSlider: true,
+        defaultValue: v,
       });
     }
   });
@@ -5086,14 +5265,21 @@ export function applyToggleItemValueToScene(
           : active
             ? t.onValue
             : t.offValue;
-        const bsList = blendshapesById.get(`bs:${t.targetName}`);
+        let bsList = blendshapesById.get(`bs:${t.targetName}`);
+        if (bsList && t.rendererName) {
+          const rendererMeshes = meshesById.get(`mesh:${t.rendererName}`) ?? [];
+          if (rendererMeshes.length > 0) {
+            const rendererObjects = new Set(rendererMeshes);
+            bsList = bsList.filter((binding) => rendererObjects.has(binding.mesh));
+          }
+        }
         if (bsList && bsList.length > 0) {
           bsList.forEach((b) => {
             if (b.mesh.morphTargetInfluences) {
               b.mesh.morphTargetInfluences[b.index] = w;
             }
           });
-        } else if (vrm?.expressionManager) {
+        } else if (!t.rendererName && vrm?.expressionManager) {
           vrm.expressionManager.setValue(t.targetName, w);
         }
       }
@@ -5124,20 +5310,24 @@ export function applySavedTogglePreset(
   vrm: VRM | null
 ): void {
   const preset = readAllTogglePresets()[modelId];
-  if (!preset) return;
-
-  for (let i = 0; i < toggles.length; i++) {
-    const item = toggles[i];
-    if (!(item.id in preset)) continue;
-    const rawVal = preset[item.id];
-    const numVal =
-      typeof rawVal === 'number'
-        ? Math.max(0, Math.min(1, rawVal))
-        : rawVal
-          ? 1
-          : 0;
-    applyToggleItemValueToScene(item, numVal, meshesById, blendshapesById, vrm);
+  if (preset) {
+    for (let i = 0; i < toggles.length; i++) {
+      const item = toggles[i];
+      if (!(item.id in preset)) continue;
+      const rawVal = preset[item.id];
+      const numVal =
+        typeof rawVal === 'number'
+          ? Math.max(0, Math.min(1, rawVal))
+          : rawVal
+            ? 1
+            : 0;
+      applyToggleItemValueToScene(item, numVal, meshesById, blendshapesById, vrm);
+    }
   }
+
+  normalizeExclusiveToggleGroups(toggles, (item, value) => {
+    applyToggleItemValueToScene(item, value, meshesById, blendshapesById, vrm);
+  });
 }
 
 // ---------- In-Memory VR Preload Pool (Zero-Lag Spawning in VR) ----------
@@ -5243,10 +5433,19 @@ export function resetPooledAvatarToggles(modelId: string): void {
   const { asset } = entry;
   asset.toggles.forEach((item, idx) => {
     const defVal =
-      asset.defaultToggleValues[idx] ?? (item.supportsSlider ? 0 : 1);
+      asset.defaultToggleValues[idx] ?? item.defaultValue ?? (item.supportsSlider ? 0 : 1);
     applyToggleItemValueToScene(
       item,
       defVal,
+      asset.meshesById,
+      asset.blendshapesById,
+      asset.vrm
+    );
+  });
+  normalizeExclusiveToggleGroups(asset.toggles, (item, value) => {
+    applyToggleItemValueToScene(
+      item,
+      value,
       asset.meshesById,
       asset.blendshapesById,
       asset.vrm

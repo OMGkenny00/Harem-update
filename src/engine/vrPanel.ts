@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {
   CharacterPhysicsMode,
   ImportedModelSummary,
+  ModelToggleItem,
   RoomState,
   RoomTheme,
   SpawnedCharacterInfo,
@@ -31,6 +32,12 @@ export interface VrPanelCallbacks {
   onBatchCategoryToggle: (
     instanceId: string,
     category: ToggleCategory,
+    active: boolean
+  ) => void;
+  onBatchFolderToggle: (
+    instanceId: string,
+    category: ToggleCategory,
+    folderPath: string,
     active: boolean
   ) => void;
   onResetAllToggles: (instanceId: string) => void;
@@ -115,6 +122,7 @@ export function createVrLeftHandMenu(
 
   let currentTab: VrMenuTab = 'spawn';
   let activeFolder: ToggleCategory | null = null;
+  let activeSubfolder: string | null = null;
   let togglesPage = 0;
   let libraryPage = 0;
   let draggingRegionId: string | null = null;
@@ -401,6 +409,7 @@ export function createVrLeftHandMenu(
           '#0ea5e9',
           () => {
             activeFolder = null;
+            activeSubfolder = null;
             togglesPage = 0;
             callbacks.onSelectInstance(sp.instanceId);
           },
@@ -596,6 +605,7 @@ export function createVrLeftHandMenu(
               folder.accent,
               () => {
                 activeFolder = folder.id;
+                activeSubfolder = null;
                 togglesPage = 0;
                 redrawSelf();
               },
@@ -606,10 +616,22 @@ export function createVrLeftHandMenu(
           });
         }
       } else {
-        // Inside a VRChat Folder
+        // Preserve the source menu folder paths under the broader convenience categories.
         const folderMeta =
           VRCHAT_FOLDERS.find((f) => f.id === activeFolder) ?? VRCHAT_FOLDERS[0];
-        const items = selected.toggles.filter((t) => t.category === activeFolder);
+        const categoryItems = selected.toggles.filter((t) => t.category === activeFolder);
+        const folderMap = new Map<string, ModelToggleItem[]>();
+        for (const item of categoryItems) {
+          const key = item.folderHint?.trim() ?? '';
+          const list = folderMap.get(key) ?? [];
+          list.push(item);
+          folderMap.set(key, list);
+        }
+        const hasNamedFolders = Array.from(folderMap.keys()).some((key) => key.length > 0);
+        const showingFolderHub = activeSubfolder === null && hasNamedFolders;
+        const items = activeSubfolder === null
+          ? categoryItems
+          : (folderMap.get(activeSubfolder) ?? []);
         const hasToggleItems = items.some((t) => !t.supportsSlider);
 
         drawBtn(
@@ -622,7 +644,11 @@ export function createVrLeftHandMenu(
           false,
           '#475569',
           () => {
-            activeFolder = null;
+            if (activeSubfolder !== null) {
+              activeSubfolder = null;
+            } else {
+              activeFolder = null;
+            }
             togglesPage = 0;
             redrawSelf();
           },
@@ -632,114 +658,222 @@ export function createVrLeftHandMenu(
         ctx.fillStyle = '#f8fafc';
         ctx.font = '700 21px "Plus Jakarta Sans", sans-serif';
         ctx.textAlign = 'left';
+        const folderTitle = activeSubfolder === null
+          ? folderMeta.label
+          : (activeSubfolder || 'General');
+        const visibleItems = showingFolderHub ? categoryItems : items;
         ctx.fillText(
-          `${folderMeta.label} (${items.length})`,
+          folderTitle + ' (' + visibleItems.length + ')',
           216,
           contentTop + 24
         );
 
-        if (folderMeta.allowAllOn && hasToggleItems) {
-          drawBtn(
-            'folder-all-on',
-            736,
-            contentTop,
-            124,
-            48,
-            'All ON',
-            false,
-            '#059669',
-            () => callbacks.onBatchCategoryToggle(selected.instanceId, activeFolder!, true),
-            18
-          );
-          drawBtn(
-            'folder-all-off',
-            872,
-            contentTop,
-            124,
-            48,
-            'All OFF',
-            false,
-            '#be123c',
-            () => callbacks.onBatchCategoryToggle(selected.instanceId, activeFolder!, false),
-            18
-          );
-        } else {
-          drawBtn(
-            'folder-all-off',
-            760,
-            contentTop,
-            236,
-            48,
-            'Reset Folder OFF',
-            false,
-            '#be123c',
-            () => callbacks.onBatchCategoryToggle(selected.instanceId, activeFolder!, false),
-            18
-          );
-        }
-
-        const perPage = 6;
-        const totalPages = Math.max(1, Math.ceil(items.length / perPage));
-        togglesPage = Math.min(togglesPage, totalPages - 1);
-        const pageItems = items.slice(
-          togglesPage * perPage,
-          togglesPage * perPage + perPage
-        );
-
-        pageItems.forEach((item, idx) => {
-          const col = idx % 2;
-          const row = Math.floor(idx / 2);
-          const x = 28 + col * 490;
-          const y = contentTop + 62 + row * 86;
-
-          if (item.supportsSlider) {
-            drawSliderCard(
-              `tog-${item.id}`,
-              x,
-              y,
-              474,
-              76,
-              item.label,
-              item.value,
-              folderMeta.accent,
-              () => callbacks.onToggleItem(selected.instanceId, item.id),
-              (val) => callbacks.onSetToggleValue(selected.instanceId, item.id, val)
+        if (showingFolderHub || activeSubfolder === null) {
+          if (folderMeta.allowAllOn && categoryItems.some((t) => !t.supportsSlider)) {
+            drawBtn(
+              'category-all-on',
+              736,
+              contentTop,
+              124,
+              48,
+              'All ON',
+              false,
+              '#059669',
+              () => callbacks.onBatchCategoryToggle(selected.instanceId, activeFolder!, true),
+              18
+            );
+            drawBtn(
+              'category-all-off',
+              872,
+              contentTop,
+              124,
+              48,
+              'All OFF',
+              false,
+              '#be123c',
+              () => callbacks.onBatchCategoryToggle(selected.instanceId, activeFolder!, false),
+              18
             );
           } else {
             drawBtn(
-              `tog-${item.id}`,
+              'category-all-off',
+              760,
+              contentTop,
+              236,
+              48,
+              'Reset Category OFF',
+              false,
+              '#be123c',
+              () => callbacks.onBatchCategoryToggle(selected.instanceId, activeFolder!, false),
+              18
+            );
+          }
+        } else {
+          if (folderMeta.allowAllOn && hasToggleItems) {
+            drawBtn(
+              'subfolder-all-on',
+              736,
+              contentTop,
+              124,
+              48,
+              'All ON',
+              false,
+              '#059669',
+              () => callbacks.onBatchFolderToggle(selected.instanceId, activeFolder!, activeSubfolder!, true),
+              18
+            );
+            drawBtn(
+              'subfolder-all-off',
+              872,
+              contentTop,
+              124,
+              48,
+              'All OFF',
+              false,
+              '#be123c',
+              () => callbacks.onBatchFolderToggle(selected.instanceId, activeFolder!, activeSubfolder!, false),
+              18
+            );
+          } else {
+            drawBtn(
+              'subfolder-all-off',
+              760,
+              contentTop,
+              236,
+              48,
+              'Reset Folder OFF',
+              false,
+              '#be123c',
+              () => callbacks.onBatchFolderToggle(selected.instanceId, activeFolder!, activeSubfolder!, false),
+              18
+            );
+          }
+        }
+
+        if (showingFolderHub) {
+          const folderEntries = Array.from(folderMap.entries()).sort((a, b) => {
+            if (!a[0]) return 1;
+            if (!b[0]) return -1;
+            return a[0].localeCompare(b[0]);
+          });
+          const perPage = 6;
+          const totalPages = Math.max(1, Math.ceil(folderEntries.length / perPage));
+          togglesPage = Math.min(togglesPage, totalPages - 1);
+          const pageEntries = folderEntries.slice(
+            togglesPage * perPage,
+            togglesPage * perPage + perPage
+          );
+          pageEntries.forEach(([folderPath, folderItems], idx) => {
+            const col = idx % 2;
+            const row = Math.floor(idx / 2);
+            const x = 28 + col * 490;
+            const y = contentTop + 58 + row * 86;
+            const sliderCount = folderItems.filter((t) => t.supportsSlider).length;
+            const toggleCount = folderItems.length - sliderCount;
+            const activeCount = folderItems.filter((t) => t.active).length;
+            const badge = sliderCount > 0 && toggleCount > 0
+              ? toggleCount + 'T · ' + sliderCount + 'S'
+              : sliderCount > 0
+                ? sliderCount + ' Slider' + (sliderCount > 1 ? 's' : '')
+                : toggleCount + ' Toggle' + (toggleCount > 1 ? 's' : '');
+            const label = folderPath || 'General';
+            drawBtn(
+              'subfolder-' + (folderPath || 'general'),
               x,
               y,
               474,
               76,
-              item.label,
-              item.active,
+              label + ' (' + activeCount + '/' + folderItems.length + ')',
+              activeCount > 0,
               folderMeta.accent,
-              () => callbacks.onToggleItem(selected.instanceId, item.id),
-              19,
-              item.active,
-              item.kind === 'vrc' ? 'VRC' : 'Mesh'
+              () => {
+                activeSubfolder = folderPath;
+                togglesPage = 0;
+                redrawSelf();
+              },
+              18,
+              undefined,
+              badge
             );
+          });
+          if (totalPages > 1) {
+            drawBtn('sub-prev', 28, 608, 190, 48, 'Prev Page', false, '#475569', () => {
+              togglesPage = Math.max(0, togglesPage - 1);
+              redrawSelf();
+            });
+            ctx.fillStyle = '#94a3b8';
+            ctx.font = '600 20px "JetBrains Mono", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText('Page ' + (togglesPage + 1) + ' / ' + totalPages, 512, 632);
+            drawBtn('sub-next', 806, 608, 190, 48, 'Next Page', false, '#475569', () => {
+              togglesPage = Math.min(totalPages - 1, togglesPage + 1);
+              redrawSelf();
+            });
           }
-        });
-
-        if (totalPages > 1) {
-          drawBtn('tg-prev', 28, 608, 190, 48, 'Prev Page', false, '#475569', () => {
-            togglesPage = Math.max(0, togglesPage - 1);
-            redrawSelf();
-          });
-          ctx.fillStyle = '#94a3b8';
-          ctx.font = '600 20px "JetBrains Mono", monospace';
-          ctx.textAlign = 'center';
-          ctx.fillText(
-            `Page ${togglesPage + 1} / ${totalPages}`,
-            512,
-            632
+        } else {
+          const perPage = 6;
+          const totalPages = Math.max(1, Math.ceil(items.length / perPage));
+          togglesPage = Math.min(togglesPage, totalPages - 1);
+          const pageItems = items.slice(
+            togglesPage * perPage,
+            togglesPage * perPage + perPage
           );
-          drawBtn('tg-next', 806, 608, 190, 48, 'Next Page', false, '#475569', () => {
-            togglesPage = Math.min(totalPages - 1, togglesPage + 1);
-            redrawSelf();
+
+          pageItems.forEach((item, idx) => {
+            const col = idx % 2;
+            const row = Math.floor(idx / 2);
+            const x = 28 + col * 490;
+            const y = contentTop + 62 + row * 86;
+
+            if (item.supportsSlider) {
+              drawSliderCard(
+                'tog-' + item.id,
+                x,
+                y,
+                474,
+                76,
+                item.label,
+                item.value,
+                folderMeta.accent,
+                () => callbacks.onToggleItem(selected.instanceId, item.id),
+                (val) => callbacks.onSetToggleValue(selected.instanceId, item.id, val)
+              );
+            } else {
+              drawBtn(
+                'tog-' + item.id,
+                x,
+                y,
+                474,
+                76,
+                item.label,
+                item.active,
+                folderMeta.accent,
+                () => callbacks.onToggleItem(selected.instanceId, item.id),
+                19,
+                item.active,
+                item.kind === 'vrc' ? 'VRC' : 'Mesh'
+              );
+            }
           });
+
+          if (totalPages > 1) {
+            drawBtn('tg-prev', 28, 608, 190, 48, 'Prev Page', false, '#475569', () => {
+              togglesPage = Math.max(0, togglesPage - 1);
+              redrawSelf();
+            });
+            ctx.fillStyle = '#94a3b8';
+            ctx.font = '600 20px "JetBrains Mono", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText(
+              'Page ' + (togglesPage + 1) + ' / ' + totalPages,
+              512,
+              632
+            );
+            drawBtn('tg-next', 806, 608, 190, 48, 'Next Page', false, '#475569', () => {
+              togglesPage = Math.min(totalPages - 1, togglesPage + 1);
+              redrawSelf();
+            });
+          }
         }
       }
     } else if (currentTab === 'physics') {
