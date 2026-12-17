@@ -46,6 +46,9 @@ export interface VrcExtractedControl {
   supportsSlider: boolean;
   defaultValue: number;
   targets: VrcActionTarget[];
+  source?: 'vrchat-menu' | 'modular-avatar' | 'vrcfury';
+  exclusiveTags?: string[];
+  exclusiveOffState?: boolean;
 }
 
 export interface UnityJointConstraintSpec {
@@ -167,6 +170,12 @@ export interface ModelToggleItem {
   vrcTargets?: VrcActionTarget[];
   /** Imported VRChat/VRCFury/Modular Avatar menu folder path, when available. */
   folderHint?: string;
+  /** Authored default value, used when resetting an avatar's imported controls. */
+  defaultValue?: number;
+  /** VRCFury exclusive-tag group membership. */
+  exclusiveTags?: string[];
+  /** Special choice that turns the other members of an exclusive group off. */
+  exclusiveOffState?: boolean;
 }
 
 export interface SpawnedCharacterInfo {
