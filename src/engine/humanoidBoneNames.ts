@@ -51,7 +51,6 @@ export function normalizeHumanoidBoneLabel(rawName: string): string {
     .replace(/^bip\d+[._\s-]*/, '')
     .replace(/^(?:left|right)[._\s-]*/, '')
     .replace(/^(?:l|r)[._\s-]+/, '')
-    .replace(/^(?:l|r)(?=[a-z])/, '')
     .replace(/[._\s-]+(?:left|right|l|r)$/, '')
     .replace(/[._\s-]+/g, '');
 
