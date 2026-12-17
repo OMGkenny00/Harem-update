@@ -199,7 +199,7 @@ export async function mergeStoredModels(
   if (records.length < 2) return null;
 
   const isAddonName = (n: string) =>
-    /(?:outfit|cloth|dress|shirt|skirt|hoodie|sweater|jacket|pant|short|shoe|boot|sock|hair|wig|acc|hat|ear|tail|wing|bra|lingerie|bikini|underwear)/i.test(
+    /(?:outfit|cloth|blouse|dress|shirt|tshirt|tee|top|skirt|hoodie|sweater|jacket|coat|pant|trouser|short|bodysuit|leotard|overall|shoe|boot|sock|hair|wig|acc|hat|ear|tail|wing|bra|lingerie|bikini|underwear|tights)/i.test(
       n
     ) ||
     (/(?:^|[._/\s-])(?:head|face|eyes?)(?:[._/\s-]|$)/i.test(n) &&
@@ -281,6 +281,7 @@ export async function mergeStoredModels(
     name: mergedName || primary.name,
     format: primary.format,
     sourcePackage: primary.sourcePackage,
+    primaryAssetName: primary.primaryAssetName,
     data: primary.data,
     extraModels: extras,
     auxFiles: mergedAux,
@@ -593,7 +594,7 @@ interface UnityYamlAsset {
 
 function isAddonAssetPath(p: string): boolean {
   return (
-    /(?:outfit|cloth|dress|shirt|skirt|hoodie|sweater|jacket|pant|short|shoe|boot|sock|hair|wig|acc|hat|ear|tail|wing|bra|lingerie|bikini|underwear|glove|choker|stocking)/i.test(
+    /(?:outfit|cloth|blouse|dress|shirt|tshirt|tee|top|skirt|hoodie|sweater|jacket|coat|pant|trouser|short|bodysuit|leotard|overall|shoe|boot|sock|hair|wig|acc|hat|ear|tail|wing|bra|lingerie|bikini|underwear|glove|choker|stocking|tights)/i.test(
       p
     ) ||
     (/(?:^|[._/\s-])(?:head|face|eyes?)(?:[._/\s-]|$)/i.test(p) &&
@@ -1820,11 +1821,16 @@ async function extractMergedUnityPackage(
       if (u.format !== m.format || u.bytes.byteLength !== m.bytes.byteLength) return false;
       const len = m.bytes.byteLength;
       if (len === 0) return true;
+      // Cheap sample first, then compare every byte before dropping an asset.
       const step = Math.max(1, Math.floor(len / 64));
       for (let k = 0; k < len; k += step) {
         if (u.bytes[k] !== m.bytes[k]) return false;
       }
-      return u.bytes[len - 1] === m.bytes[len - 1];
+      if (u.bytes[len - 1] !== m.bytes[len - 1]) return false;
+      for (let k = 0; k < len; k++) {
+        if (u.bytes[k] !== m.bytes[k]) return false;
+      }
+      return true;
     });
     if (!isExactByteClone) {
       uniqueModels.push(m);
@@ -1843,15 +1849,15 @@ async function extractMergedUnityPackage(
     const aStemBoost = pkgStem && (aNorm === pkgStem || aNorm.includes(pkgStem)) ? 4 : 0;
     const bStemBoost = pkgStem && (bNorm === pkgStem || bNorm.includes(pkgStem)) ? 4 : 0;
     const aScore =
-      aPrefab * 25 +
-      aStemBoost +
-      (isBaseBodyAssetPath(a.name) ? 10 : isBaseBodyAssetPath(a.pathname) ? 5 : 0) -
-      (isAddonAssetPath(a.name) ? 8 : isAddonAssetPath(a.pathname) ? 3 : 0);
+      aPrefab * 90 +
+      aStemBoost * 2 +
+      (isBaseBodyAssetPath(a.name) ? 70 : isBaseBodyAssetPath(a.pathname) ? 45 : 0) -
+      (isAddonAssetPath(a.name) ? 65 : isAddonAssetPath(a.pathname) ? 45 : 0);
     const bScore =
-      bPrefab * 25 +
-      bStemBoost +
-      (isBaseBodyAssetPath(b.name) ? 10 : isBaseBodyAssetPath(b.pathname) ? 5 : 0) -
-      (isAddonAssetPath(b.name) ? 8 : isAddonAssetPath(b.pathname) ? 3 : 0);
+      bPrefab * 90 +
+      bStemBoost * 2 +
+      (isBaseBodyAssetPath(b.name) ? 70 : isBaseBodyAssetPath(b.pathname) ? 45 : 0) -
+      (isAddonAssetPath(b.name) ? 65 : isAddonAssetPath(b.pathname) ? 45 : 0);
     if (aScore !== bScore) return bScore - aScore;
     return b.bytes.byteLength - a.bytes.byteLength;
   });
@@ -1871,6 +1877,7 @@ async function extractMergedUnityPackage(
     name: stripExt(packageFilename),
     format: primary.format,
     sourcePackage: packageFilename,
+    primaryAssetName: primary.name,
     data: primary.bytes.slice().buffer,
     extraModels,
     auxFiles,
@@ -2363,27 +2370,37 @@ function scoreHumanoidSkeleton(
 ): number {
   let meshCount = 0;
   let vertCount = 0;
-  let hasBodyMeshName = false;
+  let bodyMeshVertCount = 0;
+  let headMeshVertCount = 0;
+  let wearableMeshVertCount = 0;
+
+  // Prefer actual anatomical body geometry over whichever imported FBX happens
+  // to contain the largest or most elaborate armature.
   root.traverse((obj) => {
-    if (obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh) {
-      const vc = obj.geometry?.attributes?.position?.count ?? 0;
-      if (vc > 0) {
-        meshCount++;
-        vertCount += vc;
-        if (
-          /^(?:body|base(?:_?body)?|female_?body|male_?body|avatar_?body|torso|skin)(?:[._\s-]*(?:\d+|mesh|geo))?$/i.test(
-            obj.name || ''
-          )
-        ) {
-          hasBodyMeshName = true;
-        }
-      }
+    if (!(obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh)) return;
+    const vc = obj.geometry?.attributes?.position?.count ?? 0;
+    if (vc <= 0) return;
+    meshCount++;
+    vertCount += vc;
+    const meshName = obj.name || '';
+    if (
+      /^(?:body|base(?:_?body)?|female_?body|male_?body|avatar_?body|torso|skin)(?:[._\s-]*(?:\d+|mesh|geo|main|v\d+))*$/i.test(
+        meshName
+      ) ||
+      isBodyAnatomicalMeshName(meshName)
+    ) {
+      bodyMeshVertCount += vc;
+    }
+    if (isHeadFaceAnatomicalMeshName(meshName)) {
+      headMeshVertCount += vc;
+    }
+    if (isWearableOutfitRegionMeshName(meshName)) {
+      wearableMeshVertCount += vc;
     }
   });
 
-  // Never allow meshless animation/armature helper FBXs to become the primary avatar
+  // A meshless animation/armature FBX can never be the primary character.
   if (meshCount === 0 || vertCount === 0) return -1;
-  if (vrm) return 100_000;
 
   let totalBones = 0;
   const seen = new Set<string>();
@@ -2402,18 +2419,32 @@ function scoreHumanoidSkeleton(
   });
 
   root.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(root);
+  const box = computeCharacterMeshBox(root, false);
   const size = box.getSize(new THREE.Vector3());
   const isFullBodyHeight =
     isFinite(size.y) &&
     ((size.y >= 0.9 && size.y <= 2.4) || (size.y >= 90 && size.y <= 240));
 
-  let score = seen.size * 100;
-  if (hasBodyMeshName || isBaseBodyAssetPath(partName)) score += 120;
-  if (isAddonAssetPath(partName) && !isBaseBodyAssetPath(partName)) score -= 80;
-  if (isFullBodyHeight) score += 40;
-  if (isPreferredBase) score += seen.size >= 8 ? 65 : 20;
-  // Tiny tie-breaker only so extra dress/hair bones never outrank the core Body skeleton
+  const hasBodyGeometry = bodyMeshVertCount > 0;
+  const hasHeadGeometry = headMeshVertCount > 0;
+  const bodyGeometryRatio = bodyMeshVertCount / Math.max(1, vertCount);
+  const isNamedAddon = isAddonAssetPath(partName) && !isBaseBodyAssetPath(partName);
+  const isNamedBody = isBaseBodyAssetPath(partName);
+
+  // Humanoid-bone count is deliberately a modest signal: full-rig clothing,
+  // hair and alternate outfit exports often contain the same complete skeleton.
+  let score = seen.size * 14;
+  if (hasBodyGeometry) {
+    score += 190 + Math.min(70, bodyGeometryRatio * 100);
+  }
+  if (hasHeadGeometry) score += 18;
+  if (isNamedBody) score += 180;
+  if (isNamedAddon) score -= 230;
+  if (isFullBodyHeight) score += 45;
+  if (isPreferredBase) score += 125;
+  // A VRM is useful evidence, but must not automatically beat a better FBX body.
+  if (vrm) score += 45;
+  if (!hasBodyGeometry && wearableMeshVertCount > 0) score -= 55;
   score += Math.min(2, totalBones * 0.001);
   return score;
 }
@@ -3299,46 +3330,25 @@ function attachExtraModelToPrimary(
         tmpExtraBox.getSize(tmpExtraSize);
       }
 
-      const isVertCountNameDup =
-        primVc !== undefined &&
-        Math.abs(primVc - vc) <= Math.max(8, Math.round(vc * 0.015));
-
-      const isSpatialVertDup =
+      // Only discard a secondary mesh when it is a near-exact duplicate of a
+      // primary mesh with the same normalized name, vertex count and world bounds.
+      // Spatial overlap alone is not enough: tight clothing often occupies the
+      // same volume as the body and must be preserved.
+      const isExactNamedMeshDuplicate =
         hasBounds &&
-        primaryMeshes.some(
-          (pm) =>
-            Math.abs(pm.vertCount - vc) <= Math.max(8, Math.round(vc * 0.015)) &&
-            pm.center.distanceTo(tmpExtraCenter) < 0.24 &&
-            Math.abs(pm.size.y - tmpExtraSize.y) <= Math.max(0.08, pm.size.y * 0.25)
-        );
-
-      const similarVertCount =
         primVc !== undefined &&
-        Math.abs(primVc - vc) / Math.max(primVc, vc, 1) < 0.35;
-
-      const isDuplicateAnatomical =
-        isGeneralAnatomicalBaseName(mName) &&
-        ((primaryMeshNames.has(nk) &&
-          (similarVertCount ||
-            isBodyAnatomicalMeshName(mName) ||
-            isHeadFaceAnatomicalMeshName(mName))) ||
-          (primaryHasBodyRegionMesh && isBodyAnatomicalMeshName(mName)) ||
-          (primaryHasHeadRegionMesh && isHeadFaceAnatomicalMeshName(mName)));
-
-      // Catch large body-mesh clones renamed arbitrarily (e.g. "Character_Mesh_01") with high 3D volume overlap
-      const isRenamedBodyVolumeDup =
-        hasBounds &&
-        !isWearableOutfitRegionMeshName(mName) &&
-        !isAddonAssetPath(mName) &&
-        tmpExtraSize.y > primaryCharH * 0.55 &&
-        primaryHasBodyRegionMesh &&
+        primVc === vc &&
         primaryMeshes.some((pm) => {
-          if (pm.size.y < primaryCharH * 0.5) return false;
+          if (pm.normName !== nk || pm.vertCount !== vc) return false;
           const ov = computeBoxOverlapRatio(pm.box, tmpExtraBox);
-          return ov.iou >= 0.62 && Math.abs(pm.vertCount - vc) / Math.max(pm.vertCount, vc, 1) < 0.45;
+          return (
+            ov.iou >= 0.985 &&
+            pm.center.distanceTo(tmpExtraCenter) < 0.015 &&
+            pm.size.distanceTo(tmpExtraSize) < 0.025
+          );
         });
 
-      if (isVertCountNameDup || isSpatialVertDup || isDuplicateAnatomical || isRenamedBodyVolumeDup) {
+      if (isExactNamedMeshDuplicate) {
         duplicateMeshCount++;
         duplicateMeshSet.add(obj);
       }
@@ -3736,7 +3746,14 @@ export async function loadAvatarFromRecord(
     }[] = [];
 
     const first = await parseSingleSubModel(record.format, record.data, manager, false);
-    const firstScore = scoreHumanoidSkeleton(first.root, first.vrm, record.name, true);
+    const firstPartName =
+      record.primaryAssetName ?? (record.sourcePackage ? '' : record.name);
+    const firstScore = scoreHumanoidSkeleton(
+      first.root,
+      first.vrm,
+      firstPartName,
+      false
+    );
     parsedParts.push({
       name: record.name,
       ...first,

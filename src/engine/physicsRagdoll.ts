@@ -407,6 +407,8 @@ const _sleepHoldInsts = new Set<PhysicsCharacterInstance>();
 const _cannonZeroVec = new CANNON.Vec3(0, 0, 0);
 const _cannonLiftVec = new CANNON.Vec3(0, 0, 0);
 const _cannonTorqueVec = new CANNON.Vec3(0, 0, 0);
+const _cannonShapeOffsetLocal = new CANNON.Vec3(0, 0, 0);
+const _cannonShapeOffsetWorld = new CANNON.Vec3(0, 0, 0);
 
 const _tmpThrustDir = new THREE.Vector3();
 const _tmpThrustQuat = new THREE.Quaternion();
@@ -1950,9 +1952,9 @@ export class SanctuaryPhysicsWorld {
         worldJoint.z - bodyB.position.z
       );
       if (!isFiniteVec(pivotA) || !isFiniteVec(pivotB)) return null;
-      const c = new CANNON.PointToPointConstraint(bodyA, pivotA, bodyB, pivotB, 2500);
+      const c = new CANNON.PointToPointConstraint(bodyA, pivotA, bodyB, pivotB, 1800);
       for (let eqIdx = 0; eqIdx < c.equations.length; eqIdx++) {
-        c.equations[eqIdx].setSpookParams(2e6, 5, 1 / 60);
+        c.equations[eqIdx].setSpookParams(8e5, 8, 1 / 60);
       }
       this.world.addConstraint(c);
       constraints.push(c);
@@ -2329,6 +2331,40 @@ export class SanctuaryPhysicsWorld {
         isHinge: true,
       }),
     ].filter((x): x is JointAngularLimit => x !== null);
+
+    // Sleep mode needs enough range to let gravity lay the avatar on its back or side.
+    // These are safety limits, not pose targets: gravity and collisions still determine
+    // the final resting pose.
+    for (const limit of jointLimits) {
+      if (limit.partA === 'pelvis' && limit.partB === 'torso') {
+        limit.twistMin = -0.78;
+        limit.twistMax = 0.78;
+        limit.flexMin = -0.92;
+        limit.flexMax = 1.08;
+        limit.sideMin = -0.72;
+        limit.sideMax = 0.72;
+      } else if (
+        limit.partA === 'pelvis' &&
+        (limit.partB === 'leftThigh' || limit.partB === 'rightThigh')
+      ) {
+        limit.twistMin = -0.62;
+        limit.twistMax = 0.62;
+        limit.flexMin = -1.08;
+        limit.flexMax = 2.28;
+        limit.sideMin = -1.08;
+        limit.sideMax = 1.08;
+      } else if (
+        (limit.partA === 'leftThigh' && limit.partB === 'leftShin') ||
+        (limit.partA === 'rightThigh' && limit.partB === 'rightShin')
+      ) {
+        limit.twistMin = -0.30;
+        limit.twistMax = 0.30;
+        limit.flexMin = -0.28;
+        limit.flexMax = 2.58;
+        limit.sideMin = -0.24;
+        limit.sideMax = 0.24;
+      }
+    }
 
     // Smooth anatomical Capsule/Sphere proxies (zero big rectangular boxes!)
     const colliderProxyGroup = new THREE.Group();
@@ -3820,9 +3856,9 @@ export class SanctuaryPhysicsWorld {
           deltaW += -comp * 0.96;
         }
         if (isActivelyMoving && errAngle > 0.05) {
-          const pullW = Math.min(5.2, (errAngle - 0.05) * 9.5);
+          const pullW = Math.min(2.8, (errAngle - 0.05) * 5.0);
           if (comp < pullW) {
-            deltaW += (pullW - Math.max(0, comp)) * 0.65;
+            deltaW += (pullW - Math.max(0, comp)) * 0.38;
           }
         }
         if (deltaW > 0.001) {
@@ -3840,7 +3876,7 @@ export class SanctuaryPhysicsWorld {
 
         // 2) On final pass, soft pivot-anchored orientation clamp ONLY while falling/moving/grabbed (never teleports resting ragdolls)
         if (iter === 2 && isActivelyMoving && errAngle > 0.12) {
-          const projFrac = Math.min(0.18, (errAngle - 0.12) * 0.28);
+          const projFrac = Math.min(0.10, (errAngle - 0.12) * 0.14);
           // Compute current world pivot point (exact joint socket)
           _jVec.copy(jl.pivotA).multiplyScalar(sScale).applyQuaternion(_jQ_A);
           _jPivotW.set(bodyA.position.x + _jVec.x, bodyA.position.y + _jVec.y, bodyA.position.z + _jVec.z);
@@ -6100,10 +6136,32 @@ export class SanctuaryPhysicsWorld {
             }
             // Keep ragdoll parts inside room horizontal bounds and above y=0 floor plane
             this.clampHorizontalInPlace(b.position, 0.14 * inst.scale, this.currentTheme);
-            const minFloorCenterY = (inst.baseBodyShapes[pk]?.radius ?? 0.04) * inst.scale * 0.45;
-            if (b.position.y < minFloorCenterY) {
-              b.position.y = minFloorCenterY;
-              if (b.velocity.y < 0) b.velocity.y = 0;
+            const shapeData = inst.baseBodyShapes[pk];
+            if (shapeData) {
+              const scaledRadius = shapeData.radius * inst.scale;
+              let requiredCenterY = scaledRadius + 0.002;
+              for (let si = 0; si < shapeData.offsets.length; si++) {
+                const offset = shapeData.offsets[si];
+                _cannonShapeOffsetLocal.set(
+                  offset.x * inst.scale,
+                  offset.y * inst.scale,
+                  offset.z * inst.scale
+                );
+                b.quaternion.vmult(_cannonShapeOffsetLocal, _cannonShapeOffsetWorld);
+                requiredCenterY = Math.max(
+                  requiredCenterY,
+                  scaledRadius + 0.002 - _cannonShapeOffsetWorld.y
+                );
+              }
+              if (b.position.y < requiredCenterY) {
+                const penetration = requiredCenterY - b.position.y;
+                b.position.y = requiredCenterY;
+                if (b.velocity.y < 0) b.velocity.y = 0;
+                // Avoid converting a floor-contact correction into an angular impulse.
+                if (penetration > 0.035) {
+                  b.angularVelocity.scale(0.82, b.angularVelocity);
+                }
+              }
             }
           }
         }
@@ -6118,7 +6176,7 @@ export class SanctuaryPhysicsWorld {
             inst.sleepCalmAccum = Math.max(0, inst.sleepCalmAccum - dtClamp * 0.5);
           }
 
-          if (inst.sleepCalmAccum >= 0.22) {
+          if (inst.sleepCalmAccum >= 0.38) {
             for (let p = 0; p < ALL_PART_KEYS.length; p++) {
               const b = inst.bodies[ALL_PART_KEYS[p]];
               if (b.type === CANNON.Body.DYNAMIC && b.sleepState !== CANNON.Body.SLEEPING) {
