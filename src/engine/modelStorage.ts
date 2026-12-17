@@ -314,7 +314,10 @@ export async function mergeStoredModels(
     const sec = records[i];
     extras.push({ name: sec.name, format: sec.format, data: sec.data, role: 'attachment' });
     if (sec.extraModels) {
-      extras.push(...sec.extraModels.map((model) => ({ ...model, role: 'attachment' as const })));
+      extras.push(...sec.extraModels.map((model) => ({
+        ...model,
+        role: model.role === 'optional' ? 'optional' as const : 'attachment' as const,
+      })));
     }
     Object.assign(mergedAux, sec.auxFiles);
     if (sec.materialBindings) Object.assign(mergedMats, sec.materialBindings);
@@ -2199,14 +2202,23 @@ async function extractMergedUnityPackage(
   if (!primary) {
     throw new Error('UnityPackage import did not produce a viable avatar model asset.');
   }
-  const extraModels: ExtraSubModel[] = filteredModels
-    .slice(1)
-    .map((model) => ({
+  const extraModels: ExtraSubModel[] = [
+    ...filteredModels.slice(1).map((model) => ({
       name: model.name,
       format: model.format,
       data: model.bytes.slice().buffer,
       role: modelRoleByGuid.get(model.guid) ?? 'attachment',
-    }));
+    })),
+    // Preserve unreferenced, non-utility FBXs as explicit single-asset choices.
+    // They are not merged automatically: prefab dependency references remain
+    // the authority for the default combined avatar composition.
+    ...dependencyFilter.excluded.map((model) => ({
+      name: model.name,
+      format: model.format,
+      data: model.bytes.slice().buffer,
+      role: 'optional' as const,
+    })),
+  ];
 
   const countControls = (source: VrcExtractedControl['source']) =>
     vrcControls.filter((control) => control.source === source).length;
@@ -2265,7 +2277,8 @@ async function extractMergedUnityPackage(
     referencedModelGuidCount: prefabInfo.referencedModelGuids.size,
     excludedUnreferencedModelAssets: unreferencedModelAssetNames,
     primary: { name: primary.name, guid: primary.guid, format: primary.format, bytes: primary.bytes.byteLength },
-    secondaryModels: extraModels.map((model) => ({ name: model.name, format: model.format, bytes: model.data.byteLength })),
+    secondaryModels: extraModels.filter((model) => model.role !== 'optional').map((model) => ({ name: model.name, format: model.format, bytes: model.data.byteLength })),
+    optionalSingleAssetChoices: extraModels.filter((model) => model.role === 'optional').map((model) => ({ name: model.name, format: model.format, bytes: model.data.byteLength })),
   });
 
   return {
@@ -4188,7 +4201,8 @@ export async function loadAvatarFromRecord(
     format: record.format,
     sourcePackage: record.sourcePackage,
     primaryAssetName: record.primaryAssetName,
-    extraModelCount: record.extraModels?.length ?? 0,
+    extraModelCount: record.extraModels?.filter((model) => model.role !== 'optional').length ?? 0,
+    optionalPackageAssetCount: record.extraModels?.filter((model) => model.role === 'optional').length ?? 0,
     auxiliaryFileCount: auxKeys.length,
   });
 
@@ -4333,11 +4347,12 @@ export async function loadAvatarFromRecord(
       role: record.primaryAssetRole ?? 'body-candidate',
     });
 
-    for (let i = 0; i < record.extraModels.length; i++) {
-      const sub = record.extraModels[i];
-      const pct = 20 + Math.round(((i + 1) / record.extraModels.length) * 20);
+    const mergeableExtraModels = record.extraModels.filter((model) => model.role !== 'optional');
+    for (let i = 0; i < mergeableExtraModels.length; i++) {
+      const sub = mergeableExtraModels[i];
+      const pct = 20 + Math.round(((i + 1) / mergeableExtraModels.length) * 20);
       onProgress?.(
-        `Parsing part ${i + 1}/${record.extraModels.length}...`,
+        `Parsing part ${i + 1}/${mergeableExtraModels.length}...`,
         pct
       );
       await maybeYield();
