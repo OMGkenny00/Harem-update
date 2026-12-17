@@ -151,9 +151,9 @@ function readObjectReference(
   //   guid: ...
   const section = extractYamlSection(source, key);
   if (!section) return null;
-  const fileIdMatch = section.match(/\\bfileID:\\s*(-?\\d+)/);
+  const fileIdMatch = section.match(/\bfileID:\s*(-?\d+)/);
   if (!fileIdMatch || fileIdMatch[1] === '0') return null;
-  const guidMatch = section.match(/\\bguid:\\s*([a-fA-F0-9]{32})/);
+  const guidMatch = section.match(/\bguid:\s*([a-fA-F0-9]{32})/);
   return {
     fileId: fileIdMatch[1],
     guid: guidMatch?.[1]?.toLowerCase(),
@@ -241,7 +241,7 @@ export function parseVrcFuryToggleComponents(
       const slider = readBoolean(data, 'slider');
       const separateLocal = readBoolean(data, 'separateLocal');
       const localStateSection = separateLocal ? extractYamlSection(data, 'localState') : '';
-      const localStateHasActions = /(?:^|\\n)\\s*actions:\\s*(?:\\r?\\n|$)/.test(localStateSection);
+      const localStateHasActions = /(?:^|\n)\s*actions:\s*(?:\r?\n|$)/.test(localStateSection);
       const stateSection = localStateHasActions
         ? localStateSection
         : extractYamlSection(data, 'state');
