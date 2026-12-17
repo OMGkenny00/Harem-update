@@ -114,8 +114,6 @@ const parsed = parseVrcFuryToggleComponents(unityYaml, {
   classifyCategory: () => 'outfits',
 });
 
-console.log('VRCFury parser debug:', JSON.stringify(parsed, null, 2));
-
 const coat = parsed.controls.find((control) => control.label === 'Coat');
 assert.ok(coat, 'regular VRCFury toggle is imported');
 assert.equal(coat.folderHint, 'Clothes', 'nested menu path is preserved');
