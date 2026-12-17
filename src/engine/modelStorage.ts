@@ -5048,6 +5048,7 @@ export async function loadAvatarFromRecord(
       value: initVal,
       supportsSlider: ctrl.supportsSlider,
       vrcTargets: resolvedTargets,
+      folderHint: ctrl.folderHint,
     });
   }
 
