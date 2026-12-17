@@ -16,6 +16,7 @@ import {
   UnityJointConstraintSpec,
   UnityMaterialBinding,
   UnityPackageConstraints,
+  UnityPackageSelection,
   UnityPhysBoneConstraintSpec,
   UnityTransformConstraintSource,
   UnityTransformConstraintSpec,
@@ -25,7 +26,7 @@ import {
 
 const DB_NAME = 'sanctuary_vrm_library_v2';
 const STORE_NAME = 'models';
-const SUMMARY_CACHE_KEY = 'sanctuary_library_summaries_v1';
+const SUMMARY_CACHE_KEY = 'sanctuary_library_summaries_v2';
 
 const BLANK_1X1_PNG =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
@@ -100,12 +101,20 @@ function writeSummaryCache(summaries: ImportedModelSummary[]): void {
 }
 
 function toSummary(r: ImportedModelRecord): ImportedModelSummary {
+  const packageAssets = r.sourcePackage
+    ? [
+        r.primaryAssetName ?? r.name,
+        ...(r.extraModels ?? []).map((model) => model.name),
+      ]
+    : undefined;
   return {
     id: r.id,
     name: r.name,
     format: r.format,
     sourcePackage: r.sourcePackage,
     mergedCount: 1 + (r.extraModels?.length ?? 0),
+    packageAssets,
+    unityPackageSelection: r.unityPackageSelection ?? { mode: 'combined' },
     addedAt: r.addedAt,
   };
 }
@@ -170,6 +179,37 @@ export async function saveStoredModel(
     next.sort((a, b) => b.addedAt - a.addedAt);
     writeSummaryCache(next);
   }
+}
+
+export async function updateUnityPackageSelection(
+  id: string,
+  selection: UnityPackageSelection
+): Promise<void> {
+  const record = await getStoredModel(id);
+  if (!record?.sourcePackage || !record.extraModels?.length) {
+    throw new Error('This stored model does not contain multiple UnityPackage model assets.');
+  }
+
+  if (selection.mode === 'single') {
+    const availableAssets = [
+      record.primaryAssetName ?? record.name,
+      ...record.extraModels.map((model) => model.name),
+    ];
+    if (!selection.assetName || !availableAssets.includes(selection.assetName)) {
+      throw new Error('The selected UnityPackage model asset is not available.');
+    }
+  }
+
+  record.unityPackageSelection =
+    selection.mode === 'single'
+      ? { mode: 'single', assetName: selection.assetName }
+      : { mode: 'combined' };
+  await saveStoredModel(record);
+  logDiagnostic('info', 'unitypackage', 'UnityPackage composition preference updated', {
+    modelId: record.id,
+    packageName: record.name,
+    selection: record.unityPackageSelection,
+  });
 }
 
 export async function deleteStoredModel(id: string): Promise<void> {
