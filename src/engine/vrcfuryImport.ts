@@ -280,14 +280,23 @@ export function parseVrcFuryToggleComponents(
 
           const mode = readNumber(actionData, 'mode', 0);
           const initiallyActive = options.isInitiallyActive(targetName);
-          const onValue = mode === 1 ? 0 : mode === 2 ? (initiallyActive ? 0 : 1) : 1;
-          const offValue = mode === 1 ? 1 : mode === 2 ? (initiallyActive ? 1 : 0) : 0;
-          targetMap.set('mesh:' + targetName, {
-            type: 'mesh',
-            targetName,
-            onValue,
-            offValue,
-          });
+          const offValue = initiallyActive ? 1 : 0;
+          const onValue =
+            mode === 1 ? 0 :
+            mode === 2 ? (initiallyActive ? 0 : 1) :
+            1;
+
+          // A TurnOn action on an already-active object (or TurnOff on an
+          // already-inactive object) does not change the avatar and should not
+          // create a dead menu control.
+          if (onValue !== offValue) {
+            targetMap.set('mesh:' + targetName, {
+              type: 'mesh',
+              targetName,
+              onValue,
+              offValue,
+            });
+          }
         } else if (actionEntry.className === 'BlendShapeAction') {
           const blendShape = readScalar(actionData, 'blendShape');
           if (!blendShape) {
