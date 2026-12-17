@@ -106,6 +106,7 @@ export function selectBestHumanoidSkeletonCandidate<T>(
     isBodyMesh: boolean;
     vertexCount: number;
     boneCount: number;
+    stableKey?: string;
   }>
 ): T | null {
   if (candidates.length === 0) return null;
@@ -113,7 +114,8 @@ export function selectBestHumanoidSkeletonCandidate<T>(
     b.mappedRoleCount - a.mappedRoleCount ||
     Number(b.isBodyMesh) - Number(a.isBodyMesh) ||
     b.vertexCount - a.vertexCount ||
-    b.boneCount - a.boneCount
+    b.boneCount - a.boneCount ||
+    (a.stableKey ?? '').localeCompare(b.stableKey ?? '')
   );
   const best = ranked[0];
   const runnerUp = ranked[1];
@@ -122,7 +124,8 @@ export function selectBestHumanoidSkeletonCandidate<T>(
     runnerUp.mappedRoleCount === best.mappedRoleCount &&
     runnerUp.isBodyMesh === best.isBodyMesh &&
     runnerUp.vertexCount === best.vertexCount &&
-    runnerUp.boneCount === best.boneCount
+    runnerUp.boneCount === best.boneCount &&
+    (runnerUp.stableKey ?? '') === (best.stableKey ?? '')
   ) {
     return null;
   }
