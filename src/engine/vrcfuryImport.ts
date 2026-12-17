@@ -304,10 +304,11 @@ export function parseVrcFuryToggleComponents(
 
       const slider = readBoolean(data, 'slider');
       const separateLocal = readBoolean(data, 'separateLocal');
-      const localStateSection = separateLocal ? extractYamlSection(data, 'localState') : '';
-      const localStateHasActions = /(?:^|\n)\s*actions:\s*(?:\r?\n|$)/.test(localStateSection);
-      const stateSection = localStateHasActions
-        ? localStateSection
+      // This runtime controls the local avatar. When Separate Local State is
+      // enabled, use that state exactly—even when it intentionally has no
+      // actions. Falling back to remote actions would execute the wrong setup.
+      const stateSection = separateLocal
+        ? extractYamlSection(data, 'localState')
         : extractYamlSection(data, 'state');
       const stateRefs = readReferenceIds(extractYamlSection(stateSection, 'actions'));
       const targetMap = new Map<string, VrcActionTarget>();
