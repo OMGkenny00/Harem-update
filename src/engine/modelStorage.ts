@@ -4959,10 +4959,15 @@ export async function loadAvatarFromRecord(
         } else {
           let hitShapes = shapeNameIndex.get(nk);
           if (hitShapes && t.rendererName) {
-            const rendererObjects = new Set(
-              meshNameIndex.get(normalizeMatKey(t.rendererName)) ?? []
-            );
-            hitShapes = hitShapes.filter((binding) => rendererObjects.has(binding.mesh));
+            const rendererMeshes = meshNameIndex.get(normalizeMatKey(t.rendererName)) ?? [];
+            if (rendererMeshes.length > 0) {
+              const rendererObjects = new Set(rendererMeshes);
+              hitShapes = hitShapes.filter((binding) => rendererObjects.has(binding.mesh));
+              const scopedMeshId = 'mesh:' + t.rendererName;
+              if (!meshesById.has(scopedMeshId)) {
+                meshesById.set(scopedMeshId, rendererMeshes.slice());
+              }
+            }
           }
           if (hitShapes && hitShapes.length > 0) {
             const actualShape = hitShapes[0].key;
@@ -5019,10 +5024,11 @@ export async function loadAvatarFromRecord(
     } else {
       let bList = blendshapesById.get(`bs:${firstT.targetName}`);
       if (bList && firstT.rendererName) {
-        const rendererObjects = new Set(
-          meshNameIndex.get(normalizeMatKey(firstT.rendererName)) ?? []
-        );
-        bList = bList.filter((binding) => rendererObjects.has(binding.mesh));
+        const rendererMeshes = meshNameIndex.get(normalizeMatKey(firstT.rendererName)) ?? [];
+        if (rendererMeshes.length > 0) {
+          const rendererObjects = new Set(rendererMeshes);
+          bList = bList.filter((binding) => rendererObjects.has(binding.mesh));
+        }
       }
       if (bList && bList.length > 0 && bList[0].mesh.morphTargetInfluences) {
         initVal = Math.max(
@@ -5333,10 +5339,11 @@ export function applyToggleItemValueToScene(
             : t.offValue;
         let bsList = blendshapesById.get(`bs:${t.targetName}`);
         if (bsList && t.rendererName) {
-          const rendererObjects = new Set(
-            meshesById.get(`mesh:${t.rendererName}`) ?? []
-          );
-          bsList = bsList.filter((binding) => rendererObjects.has(binding.mesh));
+          const rendererMeshes = meshesById.get(`mesh:${t.rendererName}`) ?? [];
+          if (rendererMeshes.length > 0) {
+            const rendererObjects = new Set(rendererMeshes);
+            bsList = bsList.filter((binding) => rendererObjects.has(binding.mesh));
+          }
         }
         if (bsList && bsList.length > 0) {
           bsList.forEach((b) => {
