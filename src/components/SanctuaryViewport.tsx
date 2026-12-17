@@ -790,9 +790,14 @@ export const SanctuaryViewport = forwardRef<
         const current = eng.instances.find((inst) => inst.instanceId === instanceId);
         if (!current) return;
         const modelSummary = propsRef.current.library.find((entry) => entry.id === current.modelId);
-        if (!modelSummary?.packageAssets?.includes(assetName)) return;
+        if (!modelSummary) return;
+        const selectCombined = assetName === '__combined__';
+        if (!selectCombined && !modelSummary.packageAssets?.includes(assetName)) return;
 
         const previousSelection = modelSummary.unityPackageSelection ?? { mode: 'combined' as const };
+        const nextSelection = selectCombined
+          ? { mode: 'combined' as const }
+          : { mode: 'single' as const, assetName };
         const oldInstanceId = current.instanceId;
         const modelId = current.modelId;
         const desiredPos = current.moveRingGroup.position.clone();
@@ -801,8 +806,12 @@ export const SanctuaryViewport = forwardRef<
 
         void (async () => {
           try {
-            await updateUnityPackageSelection(modelId, { mode: 'single', assetName });
-            packageSelectionOverrides.set(modelId, assetName);
+            await updateUnityPackageSelection(modelId, nextSelection);
+            if (nextSelection.mode === 'single' && nextSelection.assetName) {
+              packageSelectionOverrides.set(modelId, nextSelection.assetName);
+            } else {
+              packageSelectionOverrides.delete(modelId);
+            }
             await spawnModelInternal(modelId, {
               desiredPos,
               scale: desiredScale,
