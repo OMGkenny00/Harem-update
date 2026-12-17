@@ -2840,7 +2840,6 @@ export class SanctuaryPhysicsWorld {
       ['rightThigh', inst.bones.rightUpperLeg],
       ['rightShin', inst.bones.rightLowerLeg],
     ];
-    let minY = Infinity;
     for (let i = 0; i < partBoneMap.length; i++) {
       const [pk, bone] = partBoneMap[i];
       const b = inst.bodies[pk];
@@ -2857,19 +2856,73 @@ export class SanctuaryPhysicsWorld {
         b.position.set(_tmpVec.x + _tmpVecB.x, _tmpVec.y + _tmpVecB.y, _tmpVec.z + _tmpVecB.z);
         b.quaternion.set(_tmpDeltaQuat.x, _tmpDeltaQuat.y, _tmpDeltaQuat.z, _tmpDeltaQuat.w);
       }
-      const bottomY = b.position.y - inst.partCapsuleRadius[pk] * inst.scale;
-      if (bottomY < minY) minY = bottomY;
     }
-    const surfY = this.getSurfaceHeightUnder(
-      inst.bodies.pelvis.position.x,
-      Math.max(inst.bodies.pelvis.position.y + 0.35, 1.0),
-      inst.bodies.pelvis.position.z
-    );
-    const minClearance = surfY + 0.03 * inst.scale;
-    if (minY < minClearance) {
-      const lift = minClearance - minY;
-      for (let i = 0; i < ALL_PART_KEYS.length; i++) {
-        inst.bodies[ALL_PART_KEYS[i]].position.y += lift;
+    for (let i = 0; i < ALL_PART_KEYS.length; i++) {
+      const key = ALL_PART_KEYS[i];
+      this.clampRagdollBodyToSurface(inst, key, inst.bodies[key]);
+    }
+  }
+
+  private clampRagdollBodyToSurface(
+    inst: PhysicsCharacterInstance,
+    partKey: RagdollPartKey,
+    body: CANNON.Body
+  ): void {
+    const shapeData = inst.baseBodyShapes[partKey];
+    if (!shapeData) return;
+    const scaledRadius = shapeData.radius * inst.scale;
+    const supportGap = Math.max(0.012, 0.006 * inst.scale);
+    let requiredCenterY = scaledRadius + supportGap;
+    const queryY = Math.max(3.5, body.position.y + scaledRadius + 0.5);
+
+    for (let si = 0; si < shapeData.offsets.length; si++) {
+      const offset = shapeData.offsets[si];
+      _cannonShapeOffsetLocal.set(
+        offset.x * inst.scale,
+        offset.y * inst.scale,
+        offset.z * inst.scale
+      );
+      body.quaternion.vmult(_cannonShapeOffsetLocal, _cannonShapeOffsetWorld);
+      const sphereWorldX = body.position.x + _cannonShapeOffsetWorld.x;
+      const sphereWorldZ = body.position.z + _cannonShapeOffsetWorld.z;
+      const sphereBottomY =
+        body.position.y + _cannonShapeOffsetWorld.y - scaledRadius;
+      const surfaceY = this.getSurfaceHeightUnder(
+        sphereWorldX,
+        queryY,
+        sphereWorldZ
+      );
+
+      // Don't pull a body through a tabletop or platform that is well above it.
+      const surfacePenetration = surfaceY - sphereBottomY;
+      if (surfacePenetration > scaledRadius * 1.8 + 0.10) continue;
+
+      requiredCenterY = Math.max(
+        requiredCenterY,
+        surfaceY + scaledRadius + supportGap - _cannonShapeOffsetWorld.y
+      );
+    }
+
+    if (body.position.y < requiredCenterY) {
+      const penetration = requiredCenterY - body.position.y;
+      body.position.y = requiredCenterY;
+      if (body.velocity.y < 0) body.velocity.y = 0;
+      if (penetration > 0.035) body.angularVelocity.scale(0.82, body.angularVelocity);
+      body.aabbNeedsUpdate = true;
+
+      if (penetration > 0.08) {
+        const now = Date.now();
+        const previous = _lastGroundCorrectionLogAt.get(inst.instanceId) ?? 0;
+        if (now - previous > 5000) {
+          _lastGroundCorrectionLogAt.set(inst.instanceId, now);
+          logDiagnostic('warning', 'ragdoll-ground', 'Large ragdoll ground-support correction applied', {
+            instanceId: inst.instanceId,
+            modelId: inst.modelId,
+            bodyPart: partKey,
+            correctionMeters: Number(penetration.toFixed(3)),
+            surfaceHeight: Number((requiredCenterY - scaledRadius).toFixed(3)),
+          });
+        }
       }
     }
   }
@@ -2945,6 +2998,14 @@ export class SanctuaryPhysicsWorld {
     mode: CharacterPhysicsMode
   ): void {
     const prevMode = inst.mode;
+    if (prevMode !== mode) {
+      logDiagnostic('info', 'ragdoll', 'Character physics mode changed', {
+        instanceId: inst.instanceId,
+        modelId: inst.modelId,
+        previousMode: prevMode,
+        nextMode: mode,
+      });
+    }
     inst.mode = mode;
     inst.pinnedParts.clear();
     inst.pinnedAnchors = {};
@@ -3252,6 +3313,12 @@ export class SanctuaryPhysicsWorld {
     inst: PhysicsCharacterInstance,
     theme: RoomTheme = 'loft'
   ): void {
+    logDiagnostic('info', 'ragdoll', 'Character released for physics drop', {
+      instanceId: inst.instanceId,
+      modelId: inst.modelId,
+      theme,
+      startHeight: Number(inst.bodies.pelvis.position.y.toFixed(3)),
+    });
     this.unpinCharacter(inst);
     const p = inst.bodies.pelvis.position;
     const clamped = this.clampToRoomScale(
@@ -6187,64 +6254,7 @@ export class SanctuaryPhysicsWorld {
             // Keep ragdoll parts inside room bounds and support every sphere in the
             // capsule against the actual floor/furniture surface, not just y=0.
             this.clampHorizontalInPlace(b.position, 0.14 * inst.scale, this.currentTheme);
-            const shapeData = inst.baseBodyShapes[pk];
-            if (shapeData) {
-              const scaledRadius = shapeData.radius * inst.scale;
-              const supportGap = Math.max(0.012, 0.006 * inst.scale);
-              let requiredCenterY = scaledRadius + supportGap;
-              const queryY = Math.max(3.5, b.position.y + scaledRadius + 0.5);
-              for (let si = 0; si < shapeData.offsets.length; si++) {
-                const offset = shapeData.offsets[si];
-                _cannonShapeOffsetLocal.set(
-                  offset.x * inst.scale,
-                  offset.y * inst.scale,
-                  offset.z * inst.scale
-                );
-                b.quaternion.vmult(_cannonShapeOffsetLocal, _cannonShapeOffsetWorld);
-                const sphereWorldX = b.position.x + _cannonShapeOffsetWorld.x;
-                const sphereWorldZ = b.position.z + _cannonShapeOffsetWorld.z;
-                const sphereBottomY =
-                  b.position.y + _cannonShapeOffsetWorld.y - scaledRadius;
-                const surfaceY = this.getSurfaceHeightUnder(
-                  sphereWorldX,
-                  queryY,
-                  sphereWorldZ
-                );
-
-                // Ignore distant surfaces above a body (for example, a character
-                // underneath a table) so this support correction never teleports it
-                // through furniture. Nearby penetrations are corrected to the top face.
-                const surfacePenetration = surfaceY - sphereBottomY;
-                if (surfacePenetration > scaledRadius * 1.8 + 0.10) continue;
-
-                requiredCenterY = Math.max(
-                  requiredCenterY,
-                  surfaceY + scaledRadius + supportGap - _cannonShapeOffsetWorld.y
-                );
-              }
-              if (b.position.y < requiredCenterY) {
-                const penetration = requiredCenterY - b.position.y;
-                b.position.y = requiredCenterY;
-                if (b.velocity.y < 0) b.velocity.y = 0;
-                if (penetration > 0.035) {
-                  b.angularVelocity.scale(0.82, b.angularVelocity);
-                }
-                if (penetration > 0.08) {
-                  const now = Date.now();
-                  const previous = _lastGroundCorrectionLogAt.get(inst.instanceId) ?? 0;
-                  if (now - previous > 5000) {
-                    _lastGroundCorrectionLogAt.set(inst.instanceId, now);
-                    logDiagnostic('warning', 'ragdoll-ground', 'Large ragdoll ground-support correction applied', {
-                      instanceId: inst.instanceId,
-                      modelId: inst.modelId,
-                      bodyPart: pk,
-                      correctionMeters: Number(penetration.toFixed(3)),
-                      surfaceHeight: Number((requiredCenterY - scaledRadius).toFixed(3)),
-                    });
-                  }
-                }
-              }
-            }
+            this.clampRagdollBodyToSurface(inst, pk, b);
           }
         }
 
