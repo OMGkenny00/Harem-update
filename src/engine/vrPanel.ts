@@ -22,6 +22,7 @@ export interface VrPanelHitRegion {
 
 export interface VrPanelCallbacks {
   onSpawnModel: (modelId: string) => void;
+  onSelectPackageAsset: (instanceId: string, assetName: string) => void;
   onTriggerImport: () => void;
   onSelectInstance: (instanceId: string) => void;
   onRemoveInstance: (instanceId: string) => void;
@@ -439,6 +440,44 @@ export function createVrLeftHandMenu(
         );
       }
 
+      const selectedModel = selected ? library.find((mdl) => mdl.id === selected.modelId) : null;
+      const packageAssets = selectedModel?.packageAssets ?? [];
+      const canSwitchPackageAsset = Boolean(selected && packageAssets.length > 1);
+      if (canSwitchPackageAsset && selected && selectedModel) {
+        ctx.fillStyle = '#cbd5e1';
+        ctx.font = '600 18px "Plus Jakarta Sans", sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText('Switch body on the selected avatar:', 28, contentTop + 88);
+        const packageChoices = [
+          { value: '__combined__', label: 'Combine all' },
+          ...packageAssets.slice(0, 3).map((assetName) => ({ value: assetName, label: assetName })),
+        ];
+        const gap = 8;
+        const btnW = (968 - gap * (packageChoices.length - 1)) / packageChoices.length;
+        packageChoices.forEach((choice, idx) => {
+          const active = choice.value === '__combined__'
+            ? selectedModel.unityPackageSelection?.mode !== 'single'
+            : selectedModel.unityPackageSelection?.mode === 'single' &&
+              selectedModel.unityPackageSelection.assetName === choice.value;
+          drawBtn(
+            `package-asset-${selected.modelId}-${idx}`,
+            28 + idx * (btnW + gap),
+            contentTop + 108,
+            btnW,
+            44,
+            choice.label,
+            active,
+            '#8b5cf6',
+            () => {
+              if (!active) callbacks.onSelectPackageAsset(selected.instanceId, choice.value);
+            },
+            16
+          );
+        });
+      }
+
+      const libraryLabelOffset = canSwitchPackageAsset ? 166 : 88;
+      const libraryRowOffset = canSwitchPackageAsset ? 192 : 114;
       ctx.fillStyle = '#cbd5e1';
       ctx.font = '600 20px "Plus Jakarta Sans", sans-serif';
       ctx.textAlign = 'left';
@@ -447,10 +486,10 @@ export function createVrLeftHandMenu(
           ? 'No VRM or UnityPackage models imported yet.'
           : 'Imported Library (Spawns inside Room Scale in Sleep Ragdoll Mode):',
         28,
-        contentTop + 88
+        contentTop + libraryLabelOffset
       );
 
-      const perPage = 4;
+      const perPage = canSwitchPackageAsset ? 3 : 4;
       const totalPages = Math.max(1, Math.ceil(library.length / perPage));
       libraryPage = Math.min(libraryPage, totalPages - 1);
       const slice = library.slice(
@@ -459,7 +498,7 @@ export function createVrLeftHandMenu(
       );
 
       slice.forEach((mdl, idx) => {
-        const y = contentTop + 114 + idx * 72;
+        const y = contentTop + libraryRowOffset + idx * 72;
         const mergeInfo = mdl.mergedCount > 1 ? ` · ${mdl.mergedCount} merged` : '';
         const badge = mdl.sourcePackage
           ? `${mdl.format.toUpperCase()}${mergeInfo}`

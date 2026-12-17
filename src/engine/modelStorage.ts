@@ -183,7 +183,8 @@ export async function saveStoredModel(
 
 export async function updateUnityPackageSelection(
   id: string,
-  selection: UnityPackageSelection
+  selection: UnityPackageSelection,
+  options: { preserveActiveAsset?: boolean; invalidateWhenReleased?: boolean } = {}
 ): Promise<void> {
   const record = await getStoredModel(id);
   if (!record?.sourcePackage || !record.extraModels?.length) {
@@ -204,9 +205,17 @@ export async function updateUnityPackageSelection(
     selection.mode === 'single'
       ? { mode: 'single', assetName: selection.assetName }
       : { mode: 'combined' };
-  // The preloaded asset is keyed by model ID, so invalidate it or VR could keep
-  // displaying the previous combined/single selection after the menu changes.
-  evictPreloadedModel(id);
+  // Keep a live pooled visual intact while a replacement is being built. Once
+  // that old pooled instance is released, it is evicted instead of reused under
+  // the new package composition.
+  const pooled = preloadedPool.get(id);
+  if (options.preserveActiveAsset && pooled?.inUse) {
+    if (options.invalidateWhenReleased) stalePreloadedModels.add(id);
+    else stalePreloadedModels.delete(id);
+  } else {
+    stalePreloadedModels.delete(id);
+    evictPreloadedModel(id);
+  }
   await saveStoredModel(record);
   logDiagnostic('info', 'unitypackage', 'UnityPackage composition preference updated', {
     modelId: record.id,
@@ -5140,6 +5149,7 @@ interface PreloadPoolEntry {
 
 const preloadedPool = new Map<string, PreloadPoolEntry>();
 const preloadInFlight = new Map<string, Promise<LoadedAvatarAsset>>();
+const stalePreloadedModels = new Set<string>();
 
 export function isModelPreloaded(modelId: string): boolean {
   return preloadedPool.has(modelId);
@@ -5173,8 +5183,23 @@ export async function preloadModelById(
 
 export async function acquireAvatarAssetForSpawn(
   modelId: string,
-  onProgress?: (msg: string, pct?: number) => void
+  onProgress?: (msg: string, pct?: number) => void,
+  forceFresh = false
 ): Promise<{ asset: LoadedAvatarAsset; isFromPool: boolean }> {
+  if (forceFresh) {
+    const rec = await getStoredModel(modelId);
+    if (!rec) throw new Error('Model not found');
+    const fresh = await loadAvatarFromRecord(rec, onProgress);
+    applySavedTogglePreset(
+      modelId,
+      fresh.toggles,
+      fresh.meshesById,
+      fresh.blendshapesById,
+      fresh.vrm
+    );
+    return { asset: fresh, isFromPool: false };
+  }
+
   const pooled = preloadedPool.get(modelId);
   if (pooled && !pooled.inUse) {
     pooled.inUse = true;
@@ -5229,10 +5254,19 @@ export function resetPooledAvatarToggles(modelId: string): void {
   });
 }
 
-export function releasePooledAvatarAsset(modelId: string): void {
+export function releasePooledAvatarAsset(
+  modelId: string,
+  expectedSceneRoot?: THREE.Group
+): void {
   const entry = preloadedPool.get(modelId);
   if (!entry) return;
   const { asset } = entry;
+  // Never reset a different live root that happens to use the same package ID.
+  if (expectedSceneRoot && asset.sceneRoot !== expectedSceneRoot) return;
+  if (stalePreloadedModels.has(modelId)) {
+    evictPreloadedModel(modelId);
+    return;
+  }
   asset.sceneRoot.position.set(0, 0, 0);
   asset.sceneRoot.quaternion.identity();
   asset.sceneRoot.scale.setScalar(1);
@@ -5241,6 +5275,7 @@ export function releasePooledAvatarAsset(modelId: string): void {
 
 export function evictPreloadedModel(modelId: string): void {
   const entry = preloadedPool.get(modelId);
+  stalePreloadedModels.delete(modelId);
   if (!entry) return;
   entry.asset.sceneRoot.traverse((obj) => {
     if (obj instanceof THREE.Mesh) {

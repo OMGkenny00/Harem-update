@@ -1649,6 +1649,75 @@ export class SanctuaryPhysicsWorld {
     const bones = extractMappedBones(visualRoot, asset.vrm);
     visualRoot.updateMatrixWorld(true);
 
+    // Record the actual FBX/VRM humanoid mapping before physics starts driving bones.
+    const rigBoneEntries: [string, THREE.Object3D | null][] = [
+      ['hips', bones.hips], ['spine', bones.spine], ['chest', bones.chest], ['head', bones.head],
+      ['leftShoulder', bones.leftShoulder], ['leftUpperArm', bones.leftUpperArm],
+      ['leftLowerArm', bones.leftLowerArm], ['leftHand', bones.leftHand],
+      ['rightShoulder', bones.rightShoulder], ['rightUpperArm', bones.rightUpperArm],
+      ['rightLowerArm', bones.rightLowerArm], ['rightHand', bones.rightHand],
+      ['leftUpperLeg', bones.leftUpperLeg], ['leftLowerLeg', bones.leftLowerLeg],
+      ['leftFoot', bones.leftFoot], ['rightUpperLeg', bones.rightUpperLeg],
+      ['rightLowerLeg', bones.rightLowerLeg], ['rightFoot', bones.rightFoot],
+    ];
+    const rigBoneAudit = rigBoneEntries.map(([role, bone]) => {
+      if (!bone) return { role, mapped: false };
+      const worldPos = bone.getWorldPosition(new THREE.Vector3());
+      const rootPos = worldPos.clone();
+      visualRoot.worldToLocal(rootPos);
+      const ancestors: string[] = [];
+      let parent = bone.parent;
+      while (parent && parent !== visualRoot && ancestors.length < 5) {
+        ancestors.push(parent.name || parent.type);
+        parent = parent.parent;
+      }
+      return {
+        role,
+        mapped: true,
+        name: bone.name,
+        type: bone.type,
+        parent: bone.parent?.name ?? null,
+        ancestors,
+        rootLocalPosition: rootPos.toArray().map((v) => Number(v.toFixed(4))),
+      };
+    });
+    const isDescendantOfBone = (node: THREE.Object3D | null, ancestor: THREE.Object3D | null) => {
+      if (!node || !ancestor) return false;
+      let cursor: THREE.Object3D | null = node;
+      while (cursor) {
+        if (cursor === ancestor) return true;
+        cursor = cursor.parent;
+      }
+      return false;
+    };
+    const rigWarnings: string[] = [];
+    const armPairs: [string, THREE.Object3D | null, THREE.Object3D | null][] = [
+      ['left', bones.leftUpperArm, bones.leftLowerArm],
+      ['right', bones.rightUpperArm, bones.rightLowerArm],
+    ];
+    armPairs.forEach(([side, upper, lower]) => {
+      if (!upper || !lower) {
+        rigWarnings.push(`${side} arm mapping is incomplete`);
+        return;
+      }
+      if (!isDescendantOfBone(lower, upper)) {
+        rigWarnings.push(`${side} lower arm is not a descendant of the mapped upper arm`);
+      }
+      const length = upper.getWorldPosition(new THREE.Vector3()).distanceTo(
+        lower.getWorldPosition(new THREE.Vector3())
+      );
+      if (!Number.isFinite(length) || length < 0.035 || length > 0.62) {
+        rigWarnings.push(`${side} arm segment length looks abnormal (${length.toFixed(3)}m)`);
+      }
+    });
+    logDiagnostic(rigWarnings.length > 0 ? 'warning' : 'info', 'model-rig', 'Avatar humanoid rig mapping audit', {
+      modelId,
+      modelName: name,
+      boneCount: rigBoneAudit.filter((entry) => entry.mapped).length,
+      warnings: rigWarnings,
+      mappedBones: rigBoneAudit,
+    });
+
     const restHipsLocalPos = bones.hips ? bones.hips.position.clone() : null;
     const restNeckLocalQuat = bones.neck ? bones.neck.quaternion.clone() : null;
     const restShoulderLocalQuatL = bones.leftShoulder ? bones.leftShoulder.quaternion.clone() : null;
@@ -2605,6 +2674,73 @@ export class SanctuaryPhysicsWorld {
     });
 
     const softBodyState = createSoftBodySpringState();
+    const meshRoleCounts: Record<string, number> = {};
+    let skinnedMeshCount = 0;
+    let softAttributeMeshCount = 0;
+    let softAttributeVertexCount = 0;
+    let softWeightedMeshCount = 0;
+    let softWeightedVertexCount = 0;
+    const softWeightVertexCountsByChannel = { hair: 0, cloth: 0, breast: 0, glute: 0 };
+    visualRoot.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh)) return;
+      if (obj instanceof THREE.SkinnedMesh) skinnedMeshCount++;
+      const softAttr = obj.geometry?.getAttribute('aSoftPhys');
+      if (!softAttr) return;
+      softAttributeMeshCount++;
+      softAttributeVertexCount += softAttr.count;
+      let meshHasSoftWeights = false;
+      for (let vi = 0; vi < softAttr.count; vi++) {
+        const hairWeight = Math.abs(softAttr.getX(vi));
+        const clothWeight = Math.abs(softAttr.getY(vi));
+        const breastWeight = Math.abs(softAttr.getZ(vi));
+        const gluteWeight = Math.abs(softAttr.getW(vi));
+        if (hairWeight > 0.01) softWeightVertexCountsByChannel.hair++;
+        if (clothWeight > 0.01) softWeightVertexCountsByChannel.cloth++;
+        if (breastWeight > 0.01) softWeightVertexCountsByChannel.breast++;
+        if (gluteWeight > 0.01) softWeightVertexCountsByChannel.glute++;
+        if (hairWeight + clothWeight + breastWeight + gluteWeight > 0.02) {
+          softWeightedVertexCount++;
+          meshHasSoftWeights = true;
+        }
+      }
+      if (meshHasSoftWeights) softWeightedMeshCount++;
+    });
+    meshRoleMap.forEach((role) => {
+      meshRoleCounts[role] = (meshRoleCounts[role] ?? 0) + 1;
+    });
+    const clothKindCounts: Record<string, number> = {};
+    clothBones.forEach((cb) => {
+      clothKindCounts[cb.kind] = (clothKindCounts[cb.kind] ?? 0) + 1;
+    });
+    const vrmSpringManager = asset.vrm?.springBoneManager as
+      | { joints?: Set<{ bone?: THREE.Object3D }> }
+      | undefined;
+    logDiagnostic('info', 'secondary-physics', 'Avatar secondary physics discovery completed', {
+      modelId,
+      modelName: name,
+      meshRoleCounts,
+      skinnedMeshCount,
+      softAttributeMeshCount,
+      softAttributeVertexCount,
+      softWeightedMeshCount,
+      softWeightedVertexCount,
+      softWeightVertexCountsByChannel,
+      softPhysicsBoneCount: clothBones.length,
+      softPhysicsBoneCountsByKind: clothKindCounts,
+      softPhysicsBones: clothBones.slice(0, 48).map((cb) => ({
+        name: cb.bone.name,
+        parent: cb.bone.parent?.name ?? null,
+        kind: cb.kind,
+        length: Number(cb.boneLen.toFixed(3)),
+        stiffness: Number(cb.stiffness.toFixed(2)),
+        damping: Number(cb.damping.toFixed(2)),
+      })),
+      unityPhysBoneRootCount: asset.physBoneNames?.length ?? 0,
+      unityPhysBoneConstraintCount: asset.unityConstraints?.physBones?.length ?? 0,
+      vrmSpringBoneJointCount: vrmSpringManager?.joints?.size ?? 0,
+      breastBoneCentersFound: { left: Boolean(breastBonePts.left), right: Boolean(breastBonePts.right) },
+      calibratedBoobSizeScale: Number(boobSizeScale.toFixed(3)),
+    });
     const life = extractLifelikeExpressions(
       asset.blendshapesById,
       asset.toggles,
@@ -2925,22 +3061,28 @@ export class SanctuaryPhysicsWorld {
     }
 
     if (body.position.y < requiredCenterY) {
-      const penetration = requiredCenterY - body.position.y;
-      body.position.y = requiredCenterY;
-      if (body.velocity.y < 0) body.velocity.y = 0;
-      if (penetration > 0.035) body.angularVelocity.scale(0.82, body.angularVelocity);
+      const requestedCorrection = requiredCenterY - body.position.y;
+      // Avoid teleporting one limb through its joints to satisfy a support ray.
+      // Small per-step corrections allow the rigid joints and Cannon contacts to settle together.
+      const maxCorrectionPerStep = Math.max(0.003, 0.006 * inst.scale);
+      const appliedCorrection = Math.min(requestedCorrection, maxCorrectionPerStep);
+      body.position.y += appliedCorrection;
+      if (body.velocity.y < 0) body.velocity.y *= 0.35;
+      if (appliedCorrection > 0.004) body.angularVelocity.scale(0.96, body.angularVelocity);
       body.aabbNeedsUpdate = true;
 
-      if (penetration > 0.08) {
+      if (requestedCorrection > 0.035) {
         const now = Date.now();
         const previous = _lastGroundCorrectionLogAt.get(inst.instanceId) ?? 0;
         if (now - previous > 5000) {
           _lastGroundCorrectionLogAt.set(inst.instanceId, now);
-          logDiagnostic('warning', 'ragdoll-ground', 'Large ragdoll ground-support correction applied', {
+          logDiagnostic('warning', 'ragdoll-ground', 'Smoothed ragdoll surface-support correction applied', {
             instanceId: inst.instanceId,
             modelId: inst.modelId,
             bodyPart: partKey,
-            correctionMeters: Number(penetration.toFixed(3)),
+            requestedCorrectionMeters: Number(requestedCorrection.toFixed(3)),
+            appliedCorrectionMeters: Number(appliedCorrection.toFixed(3)),
+            remainingCorrectionMeters: Number((requestedCorrection - appliedCorrection).toFixed(3)),
             surfaceHeight: Number(selectedSupportSurfaceY.toFixed(3)),
             queryHeight: Number(selectedSupportQueryY.toFixed(3)),
             supportPenetration: Number(selectedSupportPenetration.toFixed(3)),
@@ -3709,7 +3851,7 @@ export class SanctuaryPhysicsWorld {
         }
       });
       inst.visualRoot.updateMatrixWorld(true);
-      releasePooledAvatarAsset(inst.modelId);
+      releasePooledAvatarAsset(inst.modelId, inst.visualRoot);
     } else {
       inst.visualRoot.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
@@ -6339,7 +6481,7 @@ export class SanctuaryPhysicsWorld {
         elapsed
       );
 
-      // 3) Underdamped 2nd-order Spring Physics for Hair, Clothing, Boob & Ass Jiggle (reactive to movement & contact)
+      // 3) Damped 2nd-order Spring Physics for Hair, Clothing, Boob & Ass Jiggle (reactive to movement & contact)
       let clothContactBoost = Math.max(inst.mode === 'sleep' ? 0 : inst.grabReaction * 0.45, pushSoftBoost);
       if (inst.clothBones.length > 0 && delta > 0.0001) {
         const dt = Math.min(delta, 0.033);
@@ -6383,7 +6525,7 @@ export class SanctuaryPhysicsWorld {
 
           const isHairOrCloth = cb.kind === 'hair' || cb.kind === 'cloth';
           const airDeadzone = inst.mode === 'sleep' ? 0.16 : 0.045;
-          const airActivity = isHairOrCloth ? Math.max(0, boneSpeed - airDeadzone) * (cb.kind === 'hair' ? 0.65 : 0.45) : 0;
+          const airActivity = isHairOrCloth ? Math.max(0, boneSpeed - airDeadzone) * (cb.kind === 'hair' ? 0.38 : 0.28) : 0;
           const wakeX = airActivity > 0 ? Math.sin(elapsed * 2.3 + c * 0.7) * airActivity : 0;
           const wakeZ = airActivity > 0 ? Math.cos(elapsed * 2.0 + c * 0.9) * airActivity : 0;
 
@@ -6406,7 +6548,7 @@ export class SanctuaryPhysicsWorld {
             }
           } else {
             for (let sub = 0; sub < 2; sub++) {
-              const lagFactor = cb.kind === 'hair' ? -2.9 : cb.kind === 'cloth' ? -1.8 : -2.8;
+              const lagFactor = cb.kind === 'hair' ? -1.7 : cb.kind === 'cloth' ? -1.15 : -2.8;
               _clothAccel
                 .subVectors(_clothRestTipW, cb.tipPosW)
                 .multiplyScalar(cb.stiffness)
@@ -7208,14 +7350,19 @@ function extractSecondaryClothBones(
         : kind === 'ass'
           ? { stiffness: 110, damping: 4.0, maxAngle: 0.34, gravityScale: 0.32 }
           : kind === 'hair'
-            ? { stiffness: 26, damping: 2.6, maxAngle: 1.44, gravityScale: 1.05 }
-            : { stiffness: 46, damping: 4.0, maxAngle: 1.28, gravityScale: 0.88 };
+            ? { stiffness: 24, damping: 7.8, maxAngle: 1.30, gravityScale: 0.98 }
+            : { stiffness: 38, damping: 9.2, maxAngle: 1.12, gravityScale: 0.82 };
 
     // Always default to UnityPackage VRCPhysBone / DynamicBone constraints when present!
     const uSpec = nodeUnitySpec.get(obj);
     if (uSpec) {
       if (uSpec.limitType === 0) {
-        params.maxAngle = kind === 'boob' || kind === 'ass' ? 0.48 : 1.52;
+        params.maxAngle =
+          kind === 'boob' || kind === 'ass'
+            ? 0.48
+            : kind === 'hair'
+              ? 1.34
+              : 1.18;
       } else if (uSpec.maxAngleXDeg !== undefined || uSpec.maxAngleZDeg !== undefined) {
         const angDeg = Math.max(uSpec.maxAngleXDeg ?? 0, uSpec.maxAngleZDeg ?? 0);
         if (angDeg > 0.5) {
@@ -7235,9 +7382,9 @@ function extractSecondaryClothBones(
         const sprV = Math.max(0, Math.min(1, uSpec.spring ?? 0.3));
         const immV = Math.max(0, Math.min(1, uSpec.immobile ?? 0.1));
         if (kind === 'hair') {
-          params.damping = THREE.MathUtils.clamp(1.8 + sprV * 1.4 + immV * 0.9, 1.8, 3.4);
+          params.damping = THREE.MathUtils.clamp(5.2 + sprV * 3.0 + immV * 1.8, 5.0, 10.0);
         } else {
-          params.damping = THREE.MathUtils.clamp(2.2 + sprV * 8.0 + immV * 4.0, 0.8, 12);
+          params.damping = THREE.MathUtils.clamp(5.0 + sprV * 5.0 + immV * 2.8, 4.5, 12);
         }
       }
       if (uSpec.gravity !== undefined) {

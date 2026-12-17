@@ -16,6 +16,7 @@ import {
   resetPooledAvatarToggles,
   saveModelTogglePreset,
   setAvatarCelShaded,
+  updateUnityPackageSelection,
 } from '../engine/modelStorage';
 import {
   GrabPartKey,
@@ -255,7 +256,15 @@ export const SanctuaryViewport = forwardRef<
     onProgress?.('Ready', 100);
   };
 
-  const spawnModelInternal = async (modelId: string) => {
+  const spawnModelInternal = async (
+    modelId: string,
+    spawnOptions?: {
+      desiredPos?: THREE.Vector3;
+      scale?: number;
+      mode?: CharacterPhysicsMode;
+      forceFresh?: boolean;
+    }
+  ) => {
     const eng = engineRef.current;
     if (!eng || eng.isSpawning) return;
     eng.isSpawning = true;
@@ -274,7 +283,8 @@ export const SanctuaryViewport = forwardRef<
             engineRef.current.spawningStatus = msg;
             engineRef.current.refreshVrMenu();
           }
-        }
+        },
+        spawnOptions?.forceFresh ?? false
       );
 
       const activeTheme =
@@ -282,8 +292,8 @@ export const SanctuaryViewport = forwardRef<
 
       const desktopSlot = eng.instances.length % 3;
       const desktopOffsetX = desktopSlot === 0 ? 0 : desktopSlot === 1 ? -0.55 : 0.55;
-      let desiredPos = new THREE.Vector3(desktopOffsetX, 0.25, 0.45);
-      if (eng.xrMode === 'vr' || eng.xrMode === 'ar') {
+      let desiredPos = spawnOptions?.desiredPos?.clone() ?? new THREE.Vector3(desktopOffsetX, 0.25, 0.45);
+      if (!spawnOptions?.desiredPos && (eng.xrMode === 'vr' || eng.xrMode === 'ar')) {
         const xrCam = eng.renderer.xr.getCamera();
         eng.cameraRig.updateMatrixWorld(true);
         if (xrCam.cameras && xrCam.cameras.length > 0) {
@@ -312,6 +322,12 @@ export const SanctuaryViewport = forwardRef<
         eng.scene
       );
       spawnedInst = inst;
+      if (spawnOptions?.scale && Math.abs(spawnOptions.scale - inst.scale) > 0.001) {
+        eng.physics.setCharacterScale(inst, spawnOptions.scale);
+      }
+      if (spawnOptions?.mode && spawnOptions.mode !== inst.mode) {
+        eng.physics.setCharacterMode(inst, spawnOptions.mode);
+      }
       setAvatarCelShaded(inst.visualRoot, propsRef.current.room.celShaded);
 
       // Hide until async stereo shader compilation completes so XR loop never freezes or ticks incomplete state!
@@ -707,6 +723,7 @@ export const SanctuaryViewport = forwardRef<
     const roomBundle = createRoomsAndLighting(scene, isSoftwareGl, maxAnisotropy);
     const physics = new SanctuaryPhysicsWorld();
     const instances: PhysicsCharacterInstance[] = [];
+    const packageSelectionOverrides = new Map<string, string | null>();
     const colliderMeshesCache: THREE.Object3D[] = [];
     const rebuildColliderMeshesCache = () => {
       colliderMeshesCache.length = 0;
@@ -736,8 +753,15 @@ export const SanctuaryViewport = forwardRef<
     const refreshVrMenu = () => {
       const eng = engineRef.current;
       if (!eng) return;
+      const menuLibrary = propsRef.current.library.map((entry) => {
+        if (!packageSelectionOverrides.has(entry.id)) return entry;
+        const selectedAsset = packageSelectionOverrides.get(entry.id);
+        return selectedAsset
+          ? { ...entry, unityPackageSelection: { mode: 'single' as const, assetName: selectedAsset } }
+          : { ...entry, unityPackageSelection: { mode: 'combined' as const } };
+      });
       eng.vrMenu.redraw(
-        propsRef.current.library,
+        menuLibrary,
         getSpawnedSummaries(),
         eng.selectedInstanceId,
         propsRef.current.room,
@@ -762,6 +786,91 @@ export const SanctuaryViewport = forwardRef<
     const vrMenu = createVrLeftHandMenu({
       onSpawnModel: (modelId) => {
         void spawnModelInternal(modelId);
+      },
+      onSelectPackageAsset: (instanceId, assetName) => {
+        const eng = engineRef.current;
+        if (!eng || eng.isSpawning) return;
+        const current = eng.instances.find((inst) => inst.instanceId === instanceId);
+        if (!current) return;
+        const modelSummary = propsRef.current.library.find((entry) => entry.id === current.modelId);
+        if (!modelSummary) return;
+        const selectCombined = assetName === '__combined__';
+        if (!selectCombined && !modelSummary.packageAssets?.includes(assetName)) return;
+
+        const previousOverride = packageSelectionOverrides.get(current.modelId);
+        const previousSelection = packageSelectionOverrides.has(current.modelId)
+          ? previousOverride
+            ? { mode: 'single' as const, assetName: previousOverride }
+            : { mode: 'combined' as const }
+          : modelSummary.unityPackageSelection ?? { mode: 'combined' as const };
+        const nextSelection = selectCombined
+          ? { mode: 'combined' as const }
+          : { mode: 'single' as const, assetName };
+        const oldInstanceId = current.instanceId;
+        const modelId = current.modelId;
+        const desiredPos = current.moveRingGroup.position.clone();
+        const desiredScale = current.scale;
+        const desiredMode = current.mode;
+
+        void (async () => {
+          try {
+            await updateUnityPackageSelection(modelId, nextSelection, {
+              preserveActiveAsset: true,
+              invalidateWhenReleased: true,
+            });
+            packageSelectionOverrides.set(
+              modelId,
+              nextSelection.mode === 'single' ? (nextSelection.assetName ?? null) : null
+            );
+            await spawnModelInternal(modelId, {
+              desiredPos,
+              scale: desiredScale,
+              mode: desiredMode,
+              forceFresh: true,
+            });
+
+            const latest = engineRef.current;
+            if (!latest) return;
+            const newInstanceId = latest.selectedInstanceId;
+            if (!newInstanceId || newInstanceId === oldInstanceId) {
+              await updateUnityPackageSelection(modelId, previousSelection, {
+                preserveActiveAsset: true,
+                invalidateWhenReleased: false,
+              });
+              packageSelectionOverrides.set(
+                modelId,
+                previousSelection.mode === 'single' ? (previousSelection.assetName ?? null) : null
+              );
+              latest.refreshVrMenu();
+              return;
+            }
+
+            const oldIndex = latest.instances.findIndex((inst) => inst.instanceId === oldInstanceId);
+            if (oldIndex >= 0) {
+              const [oldInstance] = latest.instances.splice(oldIndex, 1);
+              latest.physics.removeCharacter(oldInstance, latest.scene);
+            }
+            latest.selectedInstanceId = newInstanceId;
+            latest.rebuildColliderMeshesCache();
+            latest.refreshVrMenu();
+          } catch (error) {
+            console.error('Failed to switch UnityPackage body in VR:', error);
+            propsRef.current.onErrorNotice('Could not switch this avatar body. The previous body has been kept.');
+            try {
+              await updateUnityPackageSelection(modelId, previousSelection, {
+                preserveActiveAsset: true,
+                invalidateWhenReleased: false,
+              });
+            } catch {
+              // Keep the original scene instance even if storage rollback fails.
+            }
+            packageSelectionOverrides.set(
+              modelId,
+              previousSelection.mode === 'single' ? (previousSelection.assetName ?? null) : null
+            );
+            engineRef.current?.refreshVrMenu();
+          }
+        })();
       },
       onTriggerImport: () => {
         propsRef.current.onTriggerImport();
