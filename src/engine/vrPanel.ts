@@ -35,6 +35,7 @@ export interface VrPanelCallbacks {
   ) => void;
   onBatchFolderToggle: (
     instanceId: string,
+    category: ToggleCategory,
     folderPath: string,
     active: boolean
   ) => void;
@@ -717,7 +718,7 @@ export function createVrLeftHandMenu(
               'All ON',
               false,
               '#059669',
-              () => callbacks.onBatchFolderToggle(selected.instanceId, activeSubfolder!, true),
+              () => callbacks.onBatchFolderToggle(selected.instanceId, activeFolder!, activeSubfolder!, true),
               18
             );
             drawBtn(
@@ -729,7 +730,7 @@ export function createVrLeftHandMenu(
               'All OFF',
               false,
               '#be123c',
-              () => callbacks.onBatchFolderToggle(selected.instanceId, activeSubfolder!, false),
+              () => callbacks.onBatchFolderToggle(selected.instanceId, activeFolder!, activeSubfolder!, false),
               18
             );
           } else {
