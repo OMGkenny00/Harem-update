@@ -149,6 +149,11 @@ export default function App() {
     setStatusProgress(55);
     try {
       await updateUnityPackageSelection(modelId, selection);
+      setReadyIds((prev) => {
+        const next = { ...prev };
+        delete next[modelId];
+        return next;
+      });
       await refreshLibrary();
       logDiagnostic('info', 'unitypackage', 'Avatar library package selection changed', {
         modelId,
