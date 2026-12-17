@@ -3024,6 +3024,7 @@ function attachExtraModelToPrimary(
   let removedDuplicateBodyMeshes = 0;
   let removedExactDuplicateMeshes = 0;
   const removedMeshNames: string[] = [];
+  const preservedMeshNames: string[] = [];
 
   const primaryMeshes: {
     normName: string;
@@ -3447,7 +3448,7 @@ function attachExtraModelToPrimary(
         tmpExtraCenter.y > primaryCharBox.min.y + primaryCharH * 0.16 &&
         tmpExtraCenter.y < primaryCharBox.min.y + primaryCharH * 0.86;
       const looksLikeAccessoryMesh =
-        /hair|wig|bang|ponytail|eye|iris|lash|brow|glasses|glass|hat|ear|horn|tail|wing|necklace|bracelet|ring|ribbon|bow|shoe|boot|sock|stocking/i.test(
+        /hair|wig|bang|braid|plait|fringe|front[ _-]?piece|ponytail|eye|iris|lash|brow|glasses|glass|hat|ear|horn|tail|wing|necklace|bracelet|ring|ribbon|bow|shoe|boot|sock|stocking/i.test(
           mName
         );
       const isGenericRiggedBodyPart =
@@ -3487,6 +3488,8 @@ function attachExtraModelToPrimary(
           removedExactDuplicateMeshes++;
         }
         removedMeshNames.push(mName || '(unnamed mesh)');
+      } else {
+        preservedMeshNames.push(mName || '(unnamed mesh)');
       }
     }
   });
@@ -3500,6 +3503,7 @@ function attachExtraModelToPrimary(
     secondaryCanonicalBoneCount: extraCanonicalBoneKeys.size,
     secondaryLooksLikeFullAvatar: extraHasFullHumanoidRig,
     removedMeshNames,
+    preservedMeshNames,
     preservedMeshes: Math.max(0, extraSignificantMeshes - duplicateMeshCount),
   });
 
