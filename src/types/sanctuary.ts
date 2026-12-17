@@ -46,6 +46,58 @@ export interface VrcExtractedControl {
   targets: VrcActionTarget[];
 }
 
+export interface UnityJointConstraintSpec {
+  targetBone: string;
+  connectedBone?: string;
+  kind: 'character' | 'configurable' | 'hinge';
+  twistMinDeg?: number;
+  twistMaxDeg?: number;
+  swing1Deg?: number;
+  swing2Deg?: number;
+  hingeMinDeg?: number;
+  hingeMaxDeg?: number;
+  angularXFree?: boolean;
+  angularYFree?: boolean;
+  angularZFree?: boolean;
+}
+
+export interface UnityPhysBoneConstraintSpec {
+  rootBone: string;
+  limitType?: number;
+  maxAngleXDeg?: number;
+  maxAngleZDeg?: number;
+  limitRotationDeg?: [number, number, number];
+  pull?: number;
+  spring?: number;
+  stiffness?: number;
+  gravity?: number;
+  immobile?: number;
+  radius?: number;
+  ignoreBones?: string[];
+}
+
+export interface UnityTransformConstraintSource {
+  sourceBone: string;
+  weight: number;
+}
+
+export interface UnityTransformConstraintSpec {
+  targetBone: string;
+  kind: 'rotation' | 'position' | 'parent' | 'aim' | 'lookAt' | 'scale';
+  weight: number;
+  sources: UnityTransformConstraintSource[];
+  affectRotation?: [boolean, boolean, boolean];
+  affectTranslation?: [boolean, boolean, boolean];
+  aimVector?: [number, number, number];
+  upVector?: [number, number, number];
+}
+
+export interface UnityPackageConstraints {
+  joints?: UnityJointConstraintSpec[];
+  physBones?: UnityPhysBoneConstraintSpec[];
+  transforms?: UnityTransformConstraintSpec[];
+}
+
 export interface ImportedModelRecord {
   id: string;
   name: string;
@@ -59,6 +111,7 @@ export interface ImportedModelRecord {
   prefabHiddenMeshes?: string[];
   prefabActiveMeshes?: string[];
   physBoneNames?: string[];
+  unityConstraints?: UnityPackageConstraints;
   addedAt: number;
 }
 

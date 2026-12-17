@@ -6,6 +6,7 @@ import {
   Glasses,
   Layers,
   Loader2,
+  Monitor,
   ScanEye,
   Square,
   Trash2,
@@ -201,10 +202,61 @@ export default function App() {
     } else if (res === 'needs_gesture') {
       setAwaitingGesture(true);
       setStartMessage('All avatars & room are loaded and ready.');
+    } else if (
+      res === 'unsupported' &&
+      !xrStatus.vrSupported &&
+      !xrStatus.arSupported
+    ) {
+      setErrorNotice(null);
+      await viewportRef.current?.startVrSession('desktop_sim');
+      setStartLoading(false);
+      setAwaitingGesture(false);
     } else {
       setStartLoading(false);
       setAwaitingGesture(false);
     }
+  };
+
+  const handleStartPreview = async () => {
+    if (startLoading || importing) return;
+    setErrorNotice(null);
+    startCancelRef.current = false;
+
+    setAwaitingGesture(false);
+    setStartLoading(true);
+    setStartProgress(6);
+    setStartMessage('Preparing 3D Preview Sanctuary...');
+
+    await new Promise<void>((r) => requestAnimationFrame(() => r()));
+    if (startCancelRef.current) {
+      setStartLoading(false);
+      return;
+    }
+
+    const ok = await viewportRef.current?.prepareForStart(
+      'desktop_sim',
+      library.map((m) => m.id),
+      (msg, pct) => {
+        if (startCancelRef.current) return;
+        setStartMessage(msg);
+        if (pct !== undefined) setStartProgress(pct);
+      },
+      (id) => {
+        setReadyIds((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
+      },
+      () => startCancelRef.current
+    );
+
+    if (!ok || startCancelRef.current) {
+      setStartLoading(false);
+      return;
+    }
+
+    setStartProgress(100);
+    setStartMessage('Opening 3D Preview...');
+    await viewportRef.current?.startVrSession('desktop_sim');
+    setStartLoading(false);
+    setAwaitingGesture(false);
   };
 
   const handleEnterReadySession = async () => {
@@ -339,8 +391,8 @@ export default function App() {
       )}
 
       {!startLoading && !inSession && (
-        <div className="fixed inset-0 z-20 flex items-center justify-center bg-[#090b12]/80 p-6">
-          <div className="w-full max-w-md rounded-2xl bg-[#111522] border border-white/12 p-7 shadow-2xl space-y-6 text-center">
+        <div className="fixed inset-0 z-20 flex items-center justify-center bg-[#090b12]/65 backdrop-blur-sm p-6">
+          <div className="w-full max-w-md rounded-2xl bg-[#111522]/95 border border-white/12 p-7 shadow-2xl space-y-6 text-center">
             <div className="space-y-2">
               <h1 className="font-display text-3xl font-bold tracking-tight text-white">
                 Roommate Sanctuary VR
@@ -390,6 +442,16 @@ export default function App() {
                   Mixed Reality (MR)
                 </button>
               </div>
+
+              <button
+                type="button"
+                disabled={importing || startLoading}
+                onClick={() => void handleStartPreview()}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-white/8 hover:bg-white/14 border border-white/12 disabled:opacity-60 px-4 py-2.5 text-xs font-semibold text-slate-200 transition-colors cursor-pointer"
+              >
+                <Monitor className="w-4 h-4 text-sky-400" />
+                <span>Preview in Window (Desktop / Mouse)</span>
+              </button>
             </div>
 
             <div className="border-t border-white/10 pt-5 space-y-3 text-left">

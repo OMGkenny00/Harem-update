@@ -80,25 +80,64 @@ export interface SoftBodySpringState {
   buttDisp: THREE.Vector3;
   buttVel: THREE.Vector3;
   prevThrustVal: number;
+  handBoobPushL: THREE.Vector3;
+  handBoobPushR: THREE.Vector3;
+  handButtPush: THREE.Vector3;
+  handHairPush: THREE.Vector3;
 }
 
 const RIGID_EXCLUDE_RE =
   /(?:eye(?:ball|lash|brow|s)?|lash|brow|iris|pupil|cornea|tear|highlight|teeth|tooth|tongue|gums|mouth|nail|shoe|boot|heel|sandal|sneaker|slipper|footwear|sole|sock_?sole|glass|glasses|goggle|visor|monocle|mask|helmet|crown|tiara|halo|headset|headphone|earphone|ring|watch|bracelet|anklet|necklace|choker_?ring|piercing|sword|katana|gun|pistol|rifle|wand|staff|shield|prop_|phone|umbrella|collider|shadowplane|__proxy)/i;
 
 const HAIR_RE =
-  /hair|kami|bang|maegami|ushiro|yoko|ponytail|twin(?:tail)?|pigtail|ahoge|braid|bun\b|lock|strand|wig|fringe|sideburn|back_?hair|front_?hair|side_?hair|fluff|kemono_?ear|cat_?ear|fox_?ear|bunny_?ear|rabbit_?ear|wolf_?ear|dog_?ear/i;
+  /(?:hair|kami|bangs?|maegami|ushiro|yoko|ponytail|twin(?:tail)?|pigtail|ahoge|braid|\bbun\b|\blocks?\b|strand|wig|fringe|sideburn|back_?hair|front_?hair|side_?hair|fluff|kemono_?ear|cat_?ear|fox_?ear|bunny_?ear|rabbit_?ear|wolf_?ear|dog_?ear|髪|ヘア|ツインテ|ポニテ|前髪|後髪)/i;
 
 const FLOW_CLOTH_RE =
-  /skirt|dress|onepiece|gown|tutu|coat|trench|cape|cloak|mantle|kimono|yukata|hakama|apron|sash|ribbon|bow\b|necktie|tie\b|scarf|shawl|stole|veil|frill|ruffle|lace|hem|pleat|tassel|tail|wing|feather|sleeve|cuff|poncho|drape|overskirt|loincloth|wrap/i;
+  /(?:skirt|dress|onepiece|gown|tutu|coat|trench|cape|cloak|mantle|kimono|yukata|hakama|apron|sash|ribbon|\bbow\b|necktie|\btie\b|scarf|shawl|stole|veil|frill|ruffle|lace|hem|pleat|tassel|\btail\b|wing|feather|furisode|sleeve_?(?:frill|lace|ruffle|hem|ribbon|flare)|poncho|drape|overskirt|loincloth|wrap|スカート|リボン|マント|袖振)/i;
 
 const TOP_CLOTH_RE =
-  /shirt|blouse|top\b|sweater|hoodie|jacket|cardigan|blazer|vest|tunic|uniform|pullover|crop_?top|camisole|tank_?top|corset|cloth|garment|outfit|costume|fabric|suit/i;
+  /(?:shirt|blouse|\btop\b|\btops\b|sweater|hoodie|jacket|cardigan|blazer|vest|tunic|uniform|pullover|crop_?top|camisole|tank_?top|corset|cloth|garment|outfit|costume|fabric|\bsuit\b|パーカー|ジャケット|シャツ|衣装|服)/i;
 
 const FITTED_CLOTH_RE =
-  /bra\b|_bra\b|bikini|lingerie|underwear|pantie|panties|thong|gstring|g_string|bodysuit|leotard|swimsuit|swim|negligee|slip|babydoll|shorts|pants|trouser|jeans|legging|stocking|tights|socks|harness|latex/i;
+  /(?:\bbra\b|_bra\b|bikini|lingerie|underwear|pantie|panties|thong|gstring|g_string|bodysuit|leotard|swimsuit|swim|negligee|slip|babydoll|shorts|pants|trouser|jeans|legging|stocking|tights|socks|harness|latex|sleeve|cuff|下着|ブラ|パンティ|水着|靴下)/i;
 
 const BODY_RE =
   /^(?:body|base(?:_?body)?|torso|skin|nude|naked|flesh|bust|breast|boob|oppai|butt|glute|hip)/i;
+
+/**
+ * Matches structural humanoid bones, limb bones (even when prefixed like `Jacket_UpperArm_L`
+ * or `Dress_ForeArm_R`), twist/roll/helper/IK bones, facial bones, digits, and MMD limb kanji.
+ * Hair and clothing physics must NEVER be attached to these bones (prevents "spaghetti limbs").
+ */
+export function isForbiddenStructuralOrLimbBone(name: string): boolean {
+  const n = (name || '').trim();
+  if (!n) return false;
+  if (
+    /(?:armature|bip\d*|mixamorig|valvebiped|root_?(?:bone|node)|hips|pelvis|spine|upper_?chest|clavicle|shoulder|upper_?arm|lower_?arm|fore_?arm|elbow|wrist|hand|upper_?leg|lower_?leg|up_?leg|low_?leg|thigh|knee|shin|calf|ankle|foot|feet|toe|toes|heel|sole|ball|finger|thumb|index|middle|ring|pinky|little|metacarpal|carpal|eye|eyeball|lash|brow|iris|pupil|jaw|tongue|mouth|teeth|lip|nose|neck|head(?!band|set|phone)|twist|roll|stretch|helper|corrective|bend_?bone|pole|target|\broot\b|\bik\b|\bfk\b|_end$|^(?:chest|torso|waist)(?:$|[._\s-]*(?:\d+|bone|jnt)))/i.test(
+      n
+    )
+  ) {
+    return true;
+  }
+  // Standalone `arm` / `leg` tokens with common prefixes/suffixes (won't match `garment` or `charm`)
+  if (
+    /(?:^|[._\s:-])(?:upper|lower|fore|up|low|main|sub)?(?:arm|leg)(?:s)?(?:[._\s:-]?(?:l|r|left|right|\d+|twist|roll|bend|ik|fk))?(?:$|[._\s:-])/i.test(
+      n
+    )
+  ) {
+    return true;
+  }
+  // Japanese MMD / Booth humanoid limb & spine kanji
+  if (
+    /センター|グルーブ|下半身|上半身|首|頭|肩|腕|ひじ|肘|手首|指|親指|人差指|中指|薬指|小指|太もも|太腿|ひざ|膝|すね|足首|つま先|顎|舌/.test(
+      n
+    ) ||
+    /(?:^|[._\s-])(?:腰|胸|足|目|手)(?:[._\s-]?(?:L|R|左|右|\d+))?(?:$|[._\s-])/.test(n)
+  ) {
+    return true;
+  }
+  return false;
+}
 
 export function classifyNameRole(
   name: string,
@@ -125,7 +164,10 @@ export function classifyNameRole(
   if (TOP_CLOTH_RE.test(clean)) {
     return 'cloth_top';
   }
-  if (BODY_RE.test(clean) || /breast|boob|oppai|bust|butt|ass\b|glute|torso|body|skin/i.test(clean)) {
+  if (
+    BODY_RE.test(clean) ||
+    /(?:breast|boob|oppai|bust|butt|\bass\b|glute|torso|body|skin|肌|素体|顔|体)/i.test(clean)
+  ) {
     return 'body';
   }
 
@@ -169,7 +211,7 @@ function mergeRoles(a: MeshPhysicsRole, b: MeshPhysicsRole): MeshPhysicsRole {
 
 export function buildMeshRoleMap(
   visualRoot: THREE.Object3D,
-  toggles: ModelToggleItem[]
+  toggles: ModelToggleItem[] = []
 ): Map<THREE.Mesh, MeshPhysicsRole> {
   const roleByMeshName = new Map<string, MeshPhysicsRole>();
 
@@ -180,8 +222,10 @@ export function buildMeshRoleMap(
     roleByMeshName.set(key, mergeRoles(prev, role));
   };
 
-  for (let i = 0; i < toggles.length; i++) {
-    const t = toggles[i];
+  if (Array.isArray(toggles)) {
+    for (let i = 0; i < toggles.length; i++) {
+      const t = toggles[i];
+      if (!t) continue;
     if (t.kind === 'mesh') {
       const r1 = classifyNameRole(t.targetName, t.category);
       const r2 = classifyNameRole(t.label, t.category);
@@ -195,6 +239,7 @@ export function buildMeshRoleMap(
           noteName(vt.targetName, mergeRoles(targetRole, labelRole));
         }
       }
+    }
     }
   }
 
@@ -249,13 +294,10 @@ export function discoverExtraSkinPhysicsBones(
     if (b) structuralSet.add(b);
   });
 
-  const ignoreStructuralRe =
-    /^(?:root|armature|hips|pelvis|spine\d*|chest|upper_?chest|neck|head|clavicle|shoulder|upper_?arm|lower_?arm|fore_?arm|hand|wrist|upper_?leg|lower_?leg|thigh|shin|calf|foot|ankle|eye|lash|brow|jaw|tongue|finger|thumb|index|middle|ring|pinky|toe)/i;
-
   const isEligibleSecondaryBone = (b: THREE.Object3D): boolean => {
     if (!b || excludedBones.has(b) || structuralSet.has(b)) return false;
     if (!b.parent) return false;
-    if (ignoreStructuralRe.test(b.name || '')) return false;
+    if (isForbiddenStructuralOrLimbBone(b.name || '')) return false;
     return true;
   };
 
@@ -374,13 +416,20 @@ export function discoverExtraSkinPhysicsBones(
       if (!isEligibleSecondaryBone(rootBone)) continue;
       const bKind: 'hair' | 'cloth' =
         boneRoleCounts.hair[bi] >= boneRoleCounts.cloth[bi] ? 'hair' : 'cloth';
-      rootBone.traverse((sub) => {
-        if (((sub as THREE.Bone).isBone || sub.type === 'Bone') && isEligibleSecondaryBone(sub)) {
-          if (!existingOut.has(sub)) {
-            existingOut.set(sub, bKind);
+
+      // Safely walk ONLY valid secondary child chains (stop immediately if reaching any humanoid limb/structural bone)
+      const addSecondaryChain = (node: THREE.Object3D) => {
+        if (!isEligibleSecondaryBone(node)) return;
+        if ((node as THREE.Bone).isBone || node.type === 'Bone') {
+          if (!existingOut.has(node)) {
+            existingOut.set(node, bKind);
           }
         }
-      });
+        for (let ch = 0; ch < node.children.length; ch++) {
+          addSecondaryChain(node.children[ch]);
+        }
+      };
+      addSecondaryChain(rootBone);
     }
   });
 }
@@ -437,6 +486,10 @@ export function createSoftBodySpringState(): SoftBodySpringState {
     buttDisp: new THREE.Vector3(),
     buttVel: new THREE.Vector3(),
     prevThrustVal: 0,
+    handBoobPushL: new THREE.Vector3(),
+    handBoobPushR: new THREE.Vector3(),
+    handButtPush: new THREE.Vector3(),
+    handHairPush: new THREE.Vector3(),
   };
 }
 
@@ -455,6 +508,10 @@ export function resetSoftBodySpringState(state: SoftBodySpringState): void {
   state.buttDisp.set(0, 0, 0);
   state.buttVel.set(0, 0, 0);
   state.prevThrustVal = 0;
+  state.handBoobPushL.set(0, 0, 0);
+  state.handBoobPushR.set(0, 0, 0);
+  state.handButtPush.set(0, 0, 0);
+  state.handHairPush.set(0, 0, 0);
 }
 
 const SOFT_PHYS_VERTEX_PARS = /* glsl */ `
@@ -502,11 +559,13 @@ if (_spHair > 0.005 || _spCloth > 0.005 || _spBoob > 0.005 || _spButt > 0.005) {
   vec3 _wpOrig = (modelMatrix * vec4(transformed, 1.0)).xyz;
   vec3 _wpNew = _wpOrig;
 
-  // 1) Hair Mesh Real-World Sway, Inertia, Air Ripple & Head/Torso Draping
+  // 1) Hair Mesh Real-World Sway, Inertia, Travelling Strand Ripple & Head/Torso Draping
   if (_spHair > 0.005) {
-    float _hPhase = _wpOrig.y * 14.0 + _wpOrig.x * 8.0 + _wpOrig.z * 8.0;
-    float _hFlutter = sin(uPhysTime * 3.1 + _hPhase) * 0.0075 + cos(uPhysTime * 1.9 + _hPhase * 0.65) * 0.0045;
-    vec3 _hWave = uWindDir * (_hFlutter * uWindAmp);
+    float _hPhase = _wpOrig.y * 10.5 - uPhysTime * 4.4 + (_wpOrig.x - uHeadCenterW.x) * 7.5 + (_wpOrig.z - uHeadCenterW.z) * 7.5;
+    float _hFlutter = sin(_hPhase) * 0.0115 + cos(_hPhase * 0.62 + 1.4) * 0.007;
+    float _hSide = cos(_hPhase * 0.85) * 0.006;
+    vec3 _hOrtho = cross(uWindDir, vec3(0.0, 1.0, 0.0));
+    vec3 _hWave = (uWindDir * _hFlutter + _hOrtho * _hSide) * uWindAmp;
     vec3 _hOffset = (uHairLagW + _hWave) * _spHair;
     _wpNew += _hOffset;
 
@@ -542,7 +601,7 @@ if (_spHair > 0.005 || _spCloth > 0.005 || _spBoob > 0.005 || _spButt > 0.005) {
     vec3 _radDir = _radLen > 1e-4 ? (_radXZ / _radLen) : vec3(0.0, 0.0, 1.0);
     float _ang = atan(_radDir.z, _radDir.x);
     float _cPhase = _wpOrig.y * 12.0 - uPhysTime * 3.4 + _ang * 3.0;
-    float _ripple = (sin(_cPhase) * 0.0055 + cos(_cPhase * 1.6 + 1.1) * 0.003) * (1.0 + uClothRippleAmp * 1.8);
+    float _ripple = (sin(_cPhase) * 0.006 + cos(_cPhase * 1.6 + 1.1) * 0.0035) * (uClothRippleAmp * 2.2);
     vec3 _clothOffset = (uClothLagW + _radDir * (uClothFlare + _ripple) + uWindDir * (_ripple * 0.45)) * _spCloth;
     _wpNew += _clothOffset;
 
@@ -565,12 +624,12 @@ if (_spHair > 0.005 || _spCloth > 0.005 || _spBoob > 0.005 || _spButt > 0.005) {
       _wpNew = _clR + (_fromTR / _dTR) * mix(_dTR, uThighRadius, clamp(_spCloth * 1.6, 0.0, 1.0));
     }
 
-    // Floor contact flare so dresses/capes spread smoothly across ground
+    // Floor contact flare so dresses/capes spread smoothly across ground without stretching uncontrollably
     float _floorC = uFloorY + 0.015 * uBodyScale;
     if (_wpNew.y < _floorC) {
       float _penC = _floorC - _wpNew.y;
       _wpNew.y = _floorC;
-      _wpNew += _radDir * min(0.22 * uBodyScale, _penC * 0.72);
+      _wpNew += _radDir * min(0.14 * uBodyScale, _penC * 0.35);
     }
   }
 
@@ -642,7 +701,7 @@ export function attachSoftPhysicsToMaterial(
 
   mat.customProgramCacheKey = () => {
     const baseKey = typeof prevCacheKey === 'function' ? prevCacheKey.call(mat) : '';
-    return `${baseKey}|sanctuary_softphys_v1`;
+    return `${baseKey}|sanctuary_softphys_v2`;
   };
   mat.needsUpdate = true;
 }
@@ -673,7 +732,8 @@ export function bakeAvatarSoftPhysics(
   avatarRight: THREE.Vector3,
   rHead: THREE.Vector3,
   rTorso: THREE.Vector3,
-  rPelvis: THREE.Vector3
+  rPelvis: THREE.Vector3,
+  breastBonePointsW?: { left: THREE.Vector3 | null; right: THREE.Vector3 | null }
 ): SoftPhysicsUniforms {
   let uniforms = visualRoot.userData.__softPhysUniforms as
     | SoftPhysicsUniforms
@@ -714,6 +774,31 @@ export function bakeAvatarSoftPhysics(
     }
   });
 
+  const limbArmLegBones = new Set<THREE.Object3D>();
+  [
+    mapped.leftUpperArm,
+    mapped.leftLowerArm,
+    mapped.leftHand,
+    mapped.rightUpperArm,
+    mapped.rightLowerArm,
+    mapped.rightHand,
+    mapped.leftUpperLeg,
+    mapped.leftLowerLeg,
+    mapped.leftFoot,
+    mapped.rightUpperLeg,
+    mapped.rightLowerLeg,
+    mapped.rightFoot,
+  ].forEach((b) => {
+    if (b) {
+      limbArmLegBones.add(b);
+      b.traverse((sub) => {
+        if (isForbiddenStructuralOrLimbBone(sub.name || '')) {
+          limbArmLegBones.add(sub);
+        }
+      });
+    }
+  });
+
   const forearmAndHandBones = new Set<THREE.Object3D>();
   [
     mapped.leftLowerArm,
@@ -734,18 +819,52 @@ export function bakeAvatarSoftPhysics(
 
   const alreadyBaked = Boolean(visualRoot.userData.__softPhysBaked);
 
+  // Extract geometry for all candidate meshes once so we can calibrate chest/breast shape to the exact loaded model!
+  interface PreparedMeshInfo {
+    mesh: THREE.Mesh;
+    baseRole: MeshPhysicsRole;
+    count: number;
+    skinIdxAttr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | null;
+    skinWtAttr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | null;
+    skelBones: THREE.Bone[] | null;
+    vertexRoles: MeshPhysicsRole[];
+    worldCoords: Float32Array;
+    clothMinY: number;
+    clothMaxY: number;
+    armHeadWeights: Float32Array;
+  }
+
+  const preparedMeshes: PreparedMeshInfo[] = [];
+  const ribFwdSamples: number[] = [];
+  let sumPeakFwdL = 0;
+  let sumPeakYRelL = 0;
+  let sumPeakSideL = 0;
+  let maxFwdL = -Infinity;
+  let sumPeakFwdR = 0;
+  let sumPeakYRelR = 0;
+  let sumPeakSideR = 0;
+  let maxFwdR = -Infinity;
+
+  interface ChestCand {
+    yRel: number;
+    fwd: number;
+    side: number;
+  }
+  const leftChestCands: ChestCand[] = [];
+  const rightChestCands: ChestCand[] = [];
+
+  const attachMatList = (mOrList: THREE.Material | THREE.Material[] | undefined) => {
+    if (!mOrList) return;
+    const list = Array.isArray(mOrList) ? mOrList : [mOrList];
+    for (let m = 0; m < list.length; m++) {
+      if (list[m]) attachSoftPhysicsToMaterial(list[m], uniforms!);
+    }
+  };
+
   meshRoleMap.forEach((baseRole, mesh) => {
     const geom = mesh.geometry;
     const posAttr = geom?.getAttribute('position');
     if (!geom || !posAttr || posAttr.count === 0) return;
-
-    const attachMatList = (mOrList: THREE.Material | THREE.Material[] | undefined) => {
-      if (!mOrList) return;
-      const list = Array.isArray(mOrList) ? mOrList : [mOrList];
-      for (let m = 0; m < list.length; m++) {
-        if (list[m]) attachSoftPhysicsToMaterial(list[m], uniforms!);
-      }
-    };
 
     if (alreadyBaked && geom.getAttribute('aSoftPhys')) {
       attachMatList(mesh.material);
@@ -755,18 +874,47 @@ export function bakeAvatarSoftPhysics(
     }
 
     const count = posAttr.count;
-    const data = new Float32Array(count * 4);
-
-    if (mesh instanceof THREE.SkinnedMesh && mesh.skeleton) {
-      mesh.skeleton.update();
-    }
-
     const skinned = mesh instanceof THREE.SkinnedMesh ? mesh : null;
     const skinIdxAttr = skinned ? geom.getAttribute('skinIndex') : null;
     const skinWtAttr = skinned ? geom.getAttribute('skinWeight') : null;
-    const skelBones = skinned?.skeleton?.bones ?? null;
+    const skel = skinned?.skeleton ?? null;
+    const skelBones = skel?.bones ?? null;
+    const skelInvs = skel?.boneInverses ?? null;
 
-    // Precompute material-group per-vertex role so single-mesh avatars separate Hair/Skirt/Skin accurately!
+    let skeletonValidForUpdate = Boolean(
+      skel &&
+        skelBones &&
+        skelInvs &&
+        skelBones.length > 0 &&
+        skelInvs.length >= skelBones.length
+    );
+    if (skeletonValidForUpdate && skelBones && skelInvs) {
+      for (let b = 0; b < skelBones.length; b++) {
+        if (!skelBones[b] || !skelInvs[b]) {
+          skeletonValidForUpdate = false;
+          break;
+        }
+      }
+    }
+    if (skeletonValidForUpdate && skel) {
+      try {
+        skel.update();
+      } catch {
+        skeletonValidForUpdate = false;
+      }
+    }
+
+    const canSkinVerts = Boolean(
+      skeletonValidForUpdate &&
+        skinned &&
+        skelBones &&
+        skelInvs &&
+        skinIdxAttr &&
+        skinWtAttr &&
+        skelBones.length > 0 &&
+        skelInvs.length > 0
+    );
+
     const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     const groups = geom.groups && geom.groups.length > 0 ? geom.groups : null;
     const indexAttr = geom.getIndex();
@@ -788,155 +936,342 @@ export function bakeAvatarSoftPhysics(
       }
     }
 
-    // Track cloth Y bounds per role bucket across this mesh for accurate collar/waist anchoring
     let clothMinY = Infinity;
     let clothMaxY = -Infinity;
     const worldCoords = new Float32Array(count * 3);
+    const armHeadWeights = new Float32Array(count);
 
     for (let i = 0; i < count; i++) {
-      mesh.getVertexPosition(i, vWorld);
+      let skinnedOk = false;
+      if (canSkinVerts && skinned && skelBones && skinIdxAttr && skinWtAttr) {
+        const bi0 = Math.round(skinIdxAttr.getX(i));
+        const bi1 = Math.round(skinIdxAttr.getY(i));
+        const bi2 = Math.round(skinIdxAttr.getZ(i));
+        const bi3 = Math.round(skinIdxAttr.getW(i));
+        const w0 = skinWtAttr.getX(i);
+        const w1 = skinWtAttr.getY(i);
+        const w2 = skinWtAttr.getZ(i);
+        const w3 = skinWtAttr.getW(i);
+        const invs = skinned.skeleton.boneInverses;
+        const validSlots =
+          (w0 === 0 || Boolean(skelBones[bi0] && invs[bi0])) &&
+          (w1 === 0 || Boolean(skelBones[bi1] && invs[bi1])) &&
+          (w2 === 0 || Boolean(skelBones[bi2] && invs[bi2])) &&
+          (w3 === 0 || Boolean(skelBones[bi3] && invs[bi3]));
+        if (validSlots) {
+          mesh.getVertexPosition(i, vWorld);
+          skinnedOk = true;
+        }
+      }
+      if (!skinnedOk) {
+        vWorld.fromBufferAttribute(posAttr, i);
+      }
       vWorld.applyMatrix4(mesh.matrixWorld);
+      if (!Number.isFinite(vWorld.x) || !Number.isFinite(vWorld.y) || !Number.isFinite(vWorld.z)) {
+        vWorld.set(0, rPelvis.y, 0);
+      }
       worldCoords[i * 3] = vWorld.x;
       worldCoords[i * 3 + 1] = vWorld.y;
       worldCoords[i * 3 + 2] = vWorld.z;
+
+      let ahW = 0;
+      if (skelBones && skinIdxAttr && skinWtAttr) {
+        const i0 = Math.round(skinIdxAttr.getX(i));
+        const i1 = Math.round(skinIdxAttr.getY(i));
+        const i2 = Math.round(skinIdxAttr.getZ(i));
+        const i3 = Math.round(skinIdxAttr.getW(i));
+        if (skinWtAttr.getX(i) > 0.01 && skelBones[i0] && armAndHeadBones.has(skelBones[i0])) ahW += skinWtAttr.getX(i);
+        if (skinWtAttr.getY(i) > 0.01 && skelBones[i1] && armAndHeadBones.has(skelBones[i1])) ahW += skinWtAttr.getY(i);
+        if (skinWtAttr.getZ(i) > 0.01 && skelBones[i2] && armAndHeadBones.has(skelBones[i2])) ahW += skinWtAttr.getZ(i);
+        if (skinWtAttr.getW(i) > 0.01 && skelBones[i3] && armAndHeadBones.has(skelBones[i3])) ahW += skinWtAttr.getW(i);
+      }
+      armHeadWeights[i] = ahW;
 
       const vr = vertexRoles[i];
       if (vr === 'cloth_flow' || vr === 'cloth_top') {
         if (vWorld.y < clothMinY) clothMinY = vWorld.y;
         if (vWorld.y > clothMaxY) clothMaxY = vWorld.y;
       }
-    }
 
-    const isSkirtLikeCloth = clothMaxY <= rTorso.y + 0.06 * hs;
-    const clothAnchorY = isSkirtLikeCloth
-      ? Math.min(clothMaxY, rPelvis.y + 0.14 * hs)
-      : clothMaxY - 0.04 * hs;
-    const clothSpanY = Math.max(0.1, clothAnchorY - clothMinY);
-
-    for (let i = 0; i < count; i++) {
-      const role = vertexRoles[i];
-      if (role === 'none') continue;
-
-      const vx = worldCoords[i * 3];
-      const vy = worldCoords[i * 3 + 1];
-      const vz = worldCoords[i * 3 + 2];
-
-      let springBoneCoverage = 0;
-      let armHeadWeight = 0;
-      let forearmWeight = 0;
-
-      if (skelBones && skinIdxAttr && skinWtAttr) {
-        const idx4 = [
-          Math.round(skinIdxAttr.getX(i)),
-          Math.round(skinIdxAttr.getY(i)),
-          Math.round(skinIdxAttr.getZ(i)),
-          Math.round(skinIdxAttr.getW(i)),
-        ];
-        const wt4 = [
-          skinWtAttr.getX(i),
-          skinWtAttr.getY(i),
-          skinWtAttr.getZ(i),
-          skinWtAttr.getW(i),
-        ];
-        for (let slot = 0; slot < 4; slot++) {
-          const w = wt4[slot];
-          if (w <= 0.01) continue;
-          const b = skelBones[idx4[slot]];
-          if (!b) continue;
-          if (activeSpringBones.has(b)) springBoneCoverage += w;
-          if (armAndHeadBones.has(b)) armHeadWeight += w;
-          if (forearmAndHandBones.has(b)) forearmWeight += w;
+      // Sample anterior torso geometry of actual body/fitted skin to measure this exact model's bust profile!
+      if ((vr === 'body' || vr === 'cloth_fitted') && ahW < 0.3 && i % 2 === 0) {
+        const yRel = (vWorld.y - rPelvis.y) / torsoH;
+        if (yRel > 0.2 && yRel < 0.8) {
+          const tTorso = Math.max(0, Math.min(1, yRel / 0.55));
+          const cx = THREE.MathUtils.lerp(rPelvis.x, rTorso.x, tTorso);
+          const cz = THREE.MathUtils.lerp(rPelvis.z, rTorso.z, tTorso);
+          const dx = vWorld.x - cx;
+          const dz = vWorld.z - cz;
+          const fwd = dx * avatarForward.x + dz * avatarForward.z;
+          const side = dx * avatarRight.x + dz * avatarRight.z;
+          if (Math.abs(side) < 0.045 * hs && fwd > 0.01 * hs && (yRel < 0.31 || yRel > 0.7)) {
+            ribFwdSamples.push(fwd);
+          }
+          if (yRel > 0.32 && yRel < 0.72 && Math.abs(side) > 0.018 * hs && Math.abs(side) < 0.19 * hs && fwd > 0.025 * hs) {
+            if (side < 0) {
+              leftChestCands.push({ yRel, fwd, side });
+              if (fwd > maxFwdL) maxFwdL = fwd;
+            } else {
+              rightChestCands.push({ yRel, fwd, side });
+              if (fwd > maxFwdR) maxFwdR = fwd;
+            }
+          }
         }
       }
+    }
 
-      // Fade shader displacement where real bone springs already drive the vertex
-      const boneAtten = Math.max(0.18, 1 - Math.min(1, springBoneCoverage) * 0.82);
+    preparedMeshes.push({
+      mesh,
+      baseRole,
+      count,
+      skinIdxAttr,
+      skinWtAttr,
+      skelBones,
+      vertexRoles,
+      worldCoords,
+      clothMinY,
+      clothMaxY,
+      armHeadWeights,
+    });
+  });
 
-      let wHair = 0;
-      let wCloth = 0;
-      let wBoobSigned = 0;
-      let wButt = 0;
+  if (!alreadyBaked && preparedMeshes.length > 0) {
+    // Compute model-calibrated bust dimensions & centers
+    let baseRibFwd = 0.048 * hs;
+    if (ribFwdSamples.length >= 6) {
+      ribFwdSamples.sort((a, b) => a - b);
+      baseRibFwd = ribFwdSamples[Math.floor(ribFwdSamples.length * 0.5)];
+    }
 
-      const dxHead = vx - rHead.x;
-      const dzHead = vz - rHead.z;
-      const relFwdHead = dxHead * avatarForward.x + dzHead * avatarForward.z;
+    let calCenterYRel = 0.52;
+    let calAbsSide = 0.072 * hs;
+    let calFwdThreshold = Math.max(0.03 * hs, baseRibFwd + 0.008 * hs);
+    let calProtrusion = 0.065 * hs;
 
-      if (role === 'hair') {
-        const crownY = rHead.y + 0.11 * hs;
-        const dropBelowCrown = Math.max(0, crownY - vy);
-        const horizHead = Math.hypot(dxHead, dzHead);
-        const rawHang = smoothstep(0.055 * hs, 0.34 * hs, dropBelowCrown + horizHead * 0.45);
-        // Bangs in front of forehead/eyes stay gentler so they don't clip eyes
-        const bangMod = relFwdHead > 0.055 * hs && vy > rHead.y - 0.04 * hs ? 0.38 : 1.0;
-        wHair = Math.min(1, rawHang * bangMod * boneAtten);
-      } else if (role === 'cloth_flow') {
-        const downFrac = Math.max(0, clothAnchorY - vy) / clothSpanY;
-        const horizPelv = Math.hypot(vx - rPelvis.x, vz - rPelvis.z);
-        const radialBoost = smoothstep(0.14 * hs, 0.36 * hs, horizPelv) * 0.35;
-        const startGate = isSkirtLikeCloth
-          ? smoothstep(0.08, 0.72, downFrac)
-          : smoothstep(0.18, 0.85, downFrac);
-        wCloth = Math.min(1, (startGate * 0.92 + radialBoost) * boneAtten);
-      } else if (role === 'cloth_top') {
-        const downFrac = Math.max(0, clothAnchorY - vy) / clothSpanY;
-        // Tops/jackets hold tightly at shoulders and flutter at bottom hem
-        wCloth = Math.min(0.48, smoothstep(0.55, 1.0, downFrac) * 0.48 * boneAtten);
-      } else if (role === 'cloth_fitted') {
-        wCloth = 0.05 * boneAtten;
+    const extractApex = (cands: ChestCand[], maxF: number) => {
+      if (cands.length === 0 || !Number.isFinite(maxF)) return null;
+      const cut = maxF * 0.84;
+      let sy = 0;
+      let ss = 0;
+      let sf = 0;
+      let n = 0;
+      for (let i = 0; i < cands.length; i++) {
+        if (cands[i].fwd >= cut) {
+          sy += cands[i].yRel;
+          ss += Math.abs(cands[i].side);
+          sf += cands[i].fwd;
+          n++;
+        }
       }
+      return n > 0 ? { yRel: sy / n, absSide: ss / n, fwd: sf / n } : null;
+    };
 
-      // Soft-body Breast & Glute weights on Skin Body + Chest/Hip Garments (for synced no-clip bounce!)
-      if (
-        role === 'body' ||
-        role === 'cloth_fitted' ||
-        role === 'cloth_top' ||
-        role === 'cloth_flow'
-      ) {
-        const yRel = (vy - rPelvis.y) / torsoH;
-        const tTorso = Math.max(0, Math.min(1, yRel / 0.55));
-        const centerX = THREE.MathUtils.lerp(rPelvis.x, rTorso.x, tTorso);
-        const centerZ = THREE.MathUtils.lerp(rPelvis.z, rTorso.z, tTorso);
-        const dx = vx - centerX;
-        const dz = vz - centerZ;
-        const fwd = dx * avatarForward.x + dz * avatarForward.z;
-        const side = dx * avatarRight.x + dz * avatarRight.z;
+    const apexL = extractApex(leftChestCands, maxFwdL);
+    const apexR = extractApex(rightChestCands, maxFwdR);
+    if (apexL && apexR) {
+      calCenterYRel = 0.5 * (apexL.yRel + apexR.yRel);
+      calAbsSide = THREE.MathUtils.clamp(0.5 * (apexL.absSide + apexR.absSide), 0.045 * hs, 0.145 * hs);
+      const avgPeakFwd = 0.5 * (apexL.fwd + apexR.fwd);
+      calProtrusion = Math.max(0.025 * hs, avgPeakFwd - baseRibFwd * 0.72);
+      calFwdThreshold = THREE.MathUtils.clamp(baseRibFwd * 0.78, 0.022 * hs, avgPeakFwd - 0.015 * hs);
+    }
 
-        // 1) Breasts (anterior ribcage/chest, excluding arms/head)
-        if (armHeadWeight < 0.32 && yRel > 0.32 && yRel < 0.80) {
-          const yBell = smoothBell(yRel, 0.32, 0.80, 0.54);
-          const fwdF = smoothstep(0.052 * hs, 0.13 * hs, fwd);
-          const sideF = 1 - smoothstep(0.085 * hs, 0.185 * hs, Math.abs(side));
-          const mag = Math.min(1, yBell * fwdF * sideF * boneAtten);
-          if (mag > 0.005) {
-            const sideSign = THREE.MathUtils.clamp(side / (0.042 * hs), -1, 1);
-            // Tiny bias away from exact 0 so signed weight remains clear across sternum
-            const signed = Math.abs(sideSign) < 0.05 ? (side >= 0 ? 0.05 : -0.05) : sideSign;
-            wBoobSigned = mag * signed;
+    // Refine with explicit model breast bone positions when present!
+    const bPtL = breastBonePointsW?.left ?? null;
+    const bPtR = breastBonePointsW?.right ?? null;
+    if (bPtL || bPtR) {
+      let bYRelSum = 0;
+      let bSideSum = 0;
+      let bCnt = 0;
+      [bPtL, bPtR].forEach((pt) => {
+        if (!pt) return;
+        const yr = (pt.y - rPelvis.y) / torsoH;
+        const tT = Math.max(0, Math.min(1, yr / 0.55));
+        const cx = THREE.MathUtils.lerp(rPelvis.x, rTorso.x, tT);
+        const cz = THREE.MathUtils.lerp(rPelvis.z, rTorso.z, tT);
+        const side = (pt.x - cx) * avatarRight.x + (pt.z - cz) * avatarRight.z;
+        bYRelSum += yr;
+        bSideSum += Math.abs(side);
+        bCnt++;
+      });
+      if (bCnt > 0) {
+        calCenterYRel = THREE.MathUtils.lerp(calCenterYRel, bYRelSum / bCnt, 0.65);
+        calAbsSide = THREE.MathUtils.clamp(
+          THREE.MathUtils.lerp(calAbsSide, bSideSum / bCnt, 0.55),
+          0.045 * hs,
+          0.145 * hs
+        );
+      }
+    }
+
+    // Calibrated scale multiplier for boob physics inertia/sag based on exact loaded chest geometry
+    const measuredBoobScale = THREE.MathUtils.clamp(calProtrusion / (0.068 * hs), 0.35, 1.85);
+    visualRoot.userData.__boobScale = measuredBoobScale;
+    void sumPeakFwdL;
+    void sumPeakYRelL;
+    void sumPeakSideL;
+    void sumPeakFwdR;
+    void sumPeakYRelR;
+    void sumPeakSideR;
+
+    const domeRadiusY = THREE.MathUtils.clamp(0.16 + measuredBoobScale * 0.06, 0.16, 0.25);
+    const domeRadiusSide = THREE.MathUtils.clamp(0.068 * hs + measuredBoobScale * 0.032 * hs, 0.068 * hs, 0.125 * hs);
+    const fwdRampSpan = Math.max(0.042 * hs, calProtrusion * 0.88);
+
+    for (let mi = 0; mi < preparedMeshes.length; mi++) {
+      const info = preparedMeshes[mi];
+      const {
+        mesh,
+        count,
+        skinIdxAttr,
+        skinWtAttr,
+        skelBones,
+        vertexRoles,
+        worldCoords,
+        clothMinY,
+        clothMaxY,
+        armHeadWeights,
+      } = info;
+      const geom = mesh.geometry;
+      const data = new Float32Array(count * 4);
+
+      const isSkirtLikeCloth = clothMaxY <= rTorso.y + 0.06 * hs;
+      const clothAnchorY = isSkirtLikeCloth
+        ? Math.min(clothMaxY, rPelvis.y + 0.14 * hs)
+        : clothMaxY - 0.04 * hs;
+      const clothSpanY = Math.max(0.1, clothAnchorY - clothMinY);
+
+      for (let i = 0; i < count; i++) {
+        const role = vertexRoles[i];
+        if (role === 'none') continue;
+
+        const vx = worldCoords[i * 3];
+        const vy = worldCoords[i * 3 + 1];
+        const vz = worldCoords[i * 3 + 2];
+
+        let springBoneCoverage = 0;
+        const armHeadWeight = armHeadWeights[i];
+        let forearmWeight = 0;
+        let limbWeight = 0;
+
+        if (skelBones && skinIdxAttr && skinWtAttr) {
+          const idx4 = [
+            Math.round(skinIdxAttr.getX(i)),
+            Math.round(skinIdxAttr.getY(i)),
+            Math.round(skinIdxAttr.getZ(i)),
+            Math.round(skinIdxAttr.getW(i)),
+          ];
+          const wt4 = [
+            skinWtAttr.getX(i),
+            skinWtAttr.getY(i),
+            skinWtAttr.getZ(i),
+            skinWtAttr.getW(i),
+          ];
+          for (let slot = 0; slot < 4; slot++) {
+            const w = wt4[slot];
+            if (w <= 0.01) continue;
+            const b = skelBones[idx4[slot]];
+            if (!b) continue;
+            if (activeSpringBones.has(b)) springBoneCoverage += w;
+            if (forearmAndHandBones.has(b)) forearmWeight += w;
+            if (limbArmLegBones.has(b) || isForbiddenStructuralOrLimbBone(b.name || '')) {
+              if (!/chest|spine|hips|pelvis/i.test(b.name || '')) {
+                limbWeight += w;
+              }
+            }
           }
         }
 
-        // 2) Glutes / Butt (posterior hips/pelvis, excluding arms/hands)
-        if (forearmWeight < 0.25 && armHeadWeight < 0.35 && yRel > -0.26 && yRel < 0.18) {
-          const yBell = smoothBell(yRel, -0.26, 0.18, -0.06);
-          const backF = smoothstep(0.042 * hs, 0.115 * hs, -fwd);
-          const sideF = 1 - smoothstep(0.09 * hs, 0.195 * hs, Math.abs(side));
-          wButt = Math.min(1, yBell * backF * sideF * boneAtten);
+        const boneAtten = Math.max(0.22, 1 - Math.min(1, springBoneCoverage) * 0.78);
+        const softAtten = Math.max(0.45, 1 - Math.min(1, springBoneCoverage) * 0.55);
+
+        let wHair = 0;
+        let wCloth = 0;
+        let wBoobSigned = 0;
+        let wButt = 0;
+
+        const dxHead = vx - rHead.x;
+        const dzHead = vz - rHead.z;
+        const relFwdHead = dxHead * avatarForward.x + dzHead * avatarForward.z;
+
+        // Never apply vertex shader flow to skin ('body') OR sleeves/pants weighted mostly to arms/legs!
+        const allowClothVertexFlow = limbWeight < 0.48;
+        if (role === 'hair' && limbWeight < 0.65) {
+          const crownY = rHead.y + 0.11 * hs;
+          const dropBelowCrown = Math.max(0, crownY - vy);
+          const horizHead = Math.hypot(dxHead, dzHead);
+          const rawHang = smoothstep(0.05 * hs, 0.31 * hs, dropBelowCrown + horizHead * 0.48);
+          const bangMod = relFwdHead > 0.055 * hs && vy > rHead.y - 0.04 * hs ? 0.42 : 1.0;
+          wHair = Math.min(1, rawHang * bangMod * boneAtten);
+        } else if (role === 'cloth_flow' && allowClothVertexFlow) {
+          const downFrac = Math.max(0, clothAnchorY - vy) / clothSpanY;
+          const horizPelv = Math.hypot(vx - rPelvis.x, vz - rPelvis.z);
+          const radialBoost = smoothstep(0.14 * hs, 0.36 * hs, horizPelv) * 0.35;
+          const startGate = isSkirtLikeCloth
+            ? smoothstep(0.08, 0.72, downFrac)
+            : smoothstep(0.18, 0.85, downFrac);
+          wCloth = Math.min(1, (startGate * 0.92 + radialBoost) * boneAtten);
+        } else if (role === 'cloth_top' && allowClothVertexFlow) {
+          const downFrac = Math.max(0, clothAnchorY - vy) / clothSpanY;
+          wCloth = Math.min(0.42, smoothstep(0.62, 1.0, downFrac) * 0.42 * boneAtten);
+        } else if (role === 'cloth_fitted') {
+          wCloth = 0;
         }
+
+        // Model-calibrated Soft-Body Breast & Glute weights (synced identically across skin + bras/tops/dresses)
+        if (
+          role === 'body' ||
+          role === 'cloth_fitted' ||
+          role === 'cloth_top' ||
+          role === 'cloth_flow'
+        ) {
+          const yRel = (vy - rPelvis.y) / torsoH;
+          const tTorso = Math.max(0, Math.min(1, yRel / 0.55));
+          const centerX = THREE.MathUtils.lerp(rPelvis.x, rTorso.x, tTorso);
+          const centerZ = THREE.MathUtils.lerp(rPelvis.z, rTorso.z, tTorso);
+          const dx = vx - centerX;
+          const dz = vz - centerZ;
+          const fwd = dx * avatarForward.x + dz * avatarForward.z;
+          const side = dx * avatarRight.x + dz * avatarRight.z;
+
+          // 1) Breasts (radially anchored to model's exact measured L/R breast centers & protrusion depth!)
+          if (armHeadWeight < 0.34 && yRel > calCenterYRel - domeRadiusY && yRel < calCenterYRel + domeRadiusY) {
+            const dyNorm = (yRel - calCenterYRel) / domeRadiusY;
+            const dSide = (Math.abs(side) - calAbsSide) / domeRadiusSide;
+            const radial = Math.hypot(dyNorm, dSide);
+            const domeMask = 1 - smoothstep(0.18, 1.15, radial);
+            const fwdF = smoothstep(calFwdThreshold, calFwdThreshold + fwdRampSpan, fwd);
+            const mag = Math.min(1, domeMask * fwdF * softAtten);
+            if (mag > 0.005) {
+              const sideSign = THREE.MathUtils.clamp(side / Math.max(0.025 * hs, calAbsSide * 0.55), -1, 1);
+              const signed = Math.abs(sideSign) < 0.05 ? (side >= 0 ? 0.05 : -0.05) : sideSign;
+              wBoobSigned = mag * signed;
+            }
+          }
+
+          // 2) Glutes / Butt (posterior hips/pelvis, excluding arms/hands)
+          if (forearmWeight < 0.28 && armHeadWeight < 0.38 && yRel > -0.25 && yRel < 0.16) {
+            const yBell = smoothBell(yRel, -0.25, 0.16, -0.06);
+            const backF = smoothstep(0.032 * hs, 0.10 * hs, -fwd);
+            const sideF = 1 - smoothstep(0.095 * hs, 0.21 * hs, Math.abs(side));
+            wButt = Math.min(1, yBell * backF * sideF * softAtten);
+          }
+        }
+
+        const o = i * 4;
+        data[o] = wHair;
+        data[o + 1] = wCloth;
+        data[o + 2] = wBoobSigned;
+        data[o + 3] = wButt;
       }
 
-      const o = i * 4;
-      data[o] = wHair;
-      data[o + 1] = wCloth;
-      data[o + 2] = wBoobSigned;
-      data[o + 3] = wButt;
+      geom.setAttribute('aSoftPhys', new THREE.BufferAttribute(data, 4));
+
+      attachMatList(mesh.material);
+      attachMatList(mesh.userData.__origMaterial as THREE.Material | THREE.Material[] | undefined);
+      attachMatList(mesh.userData.__celMaterial as THREE.Material | THREE.Material[] | undefined);
     }
-
-    geom.setAttribute('aSoftPhys', new THREE.BufferAttribute(data, 4));
-
-    attachMatList(mesh.material);
-    attachMatList(mesh.userData.__origMaterial as THREE.Material | THREE.Material[] | undefined);
-    attachMatList(mesh.userData.__celMaterial as THREE.Material | THREE.Material[] | undefined);
-  });
+  }
 
   // Also ensure any remaining meshes (eyes/shoes/etc.) inside visualRoot have a zeroed aSoftPhys attribute
   // so WebGL never falls back to default (0,0,0,1) on shared materials!
@@ -1027,11 +1362,22 @@ export function stepSoftBodyPhysics(
   thrustPhase: number,
   thrustSpeed: number,
   delta: number,
-  elapsed: number
+  elapsed: number,
+  contactBoost = 0,
+  boobSizeScale = 1.0,
+  isSleeping = false
 ): void {
+  if (
+    !Number.isFinite(headPosW.x + headPosW.y + headPosW.z) ||
+    !Number.isFinite(chestPosW.x + chestPosW.y + chestPosW.z) ||
+    !Number.isFinite(pelvisPosW.x + pelvisPosW.y + pelvisPosW.z) ||
+    !Number.isFinite(bodyScale)
+  ) {
+    return;
+  }
   uniforms.uPhysTime.value = elapsed;
   uniforms.uBodyScale.value = bodyScale;
-  uniforms.uFloorY.value = floorY;
+  uniforms.uFloorY.value = Number.isFinite(floorY) ? floorY : 0;
   uniforms.uHeadCenterW.value.copy(headPosW);
   uniforms.uHeadRadius.value = 0.112 * bodyScale;
   uniforms.uChestCenterW.value.copy(chestPosW);
@@ -1054,6 +1400,8 @@ export function stepSoftBodyPhysics(
     state.prevPelvisVelW.set(0, 0, 0);
     state.prevChestQuat.copy(chestQuatW);
     state.prevPelvisQuat.copy(pelvisQuatW);
+    uniforms.uWindAmp.value = 0;
+    uniforms.uClothRippleAmp.value = 0;
     return;
   }
 
@@ -1103,128 +1451,228 @@ export function stepSoftBodyPhysics(
   // Gravity sag delta: zero when standing upright, pulls down toward real-world floor when bent forward/sideways/lying!
   _sbGravSag.set(0, -1, 0).sub(_sbDownBody);
 
-  // Thrusting physical acceleration impulse
+  // Thrusting physical acceleration impulse (disabled completely in sleep ragdoll mode)
+  const effectiveThrust = thrustEnabled && !isSleeping;
   let thrustImpulse = 0;
-  if (thrustEnabled) {
+  if (effectiveThrust) {
     const wave = Math.sin(thrustPhase);
-    // Sharp snap at forward peak of thrust stroke gives realistic chest & glute jiggle
     const strokeSnap = Math.cos(thrustPhase) * thrustSpeed;
-    thrustImpulse = strokeSnap * 2.4 + Math.max(0, wave) * 1.1;
+    thrustImpulse = strokeSnap * 3.1 + Math.max(0, wave) * 1.4;
     state.prevThrustVal = wave;
   } else {
     state.prevThrustVal = 0;
   }
 
-  // Gentle organic ambient wind vector scaled up slightly by actual body speed
-  const moveSpeed = Math.min(3.5, _sbPelvisVel.length());
-  uniforms.uWindAmp.value = 0.65 + moveSpeed * 0.55;
-  uniforms.uWindDir.value
-    .set(
-      Math.sin(elapsed * 0.43) * 0.85 - _sbPelvisVel.x * 0.65,
-      0.08 + Math.max(0, -_sbPelvisVel.y) * 0.4,
-      Math.cos(elapsed * 0.37) * 0.85 - _sbPelvisVel.z * 0.65
-    )
-    .normalize();
+  // Strictly reactive airflow & cloth/hair ripple: zero ambient wind/rippling when still, and calm deadzone in Sleep mode!
+  const headSpeed = _sbHeadVel.length();
+  const pelvisSpeed = _sbPelvisVel.length();
+  const moveSpeed = Math.min(3.8, Math.max(pelvisSpeed, headSpeed * 0.9));
+  const turnSpeed = Math.max(Math.abs(chestTurnRateY), Math.abs(pelvisTurnRateY));
+  const safeContact = Math.max(0, Math.min(1.8, contactBoost));
+  const speedThreshold = isSleeping ? 0.14 : 0.035;
+  const turnThreshold = isSleeping ? 0.30 : 0.08;
+  const activeMotion =
+    Math.max(0, moveSpeed - speedThreshold) +
+    Math.max(0, turnSpeed - turnThreshold) * 0.18 +
+    safeContact * 0.9;
+  const isSleepCalm = isSleeping && activeMotion < 0.01 && !effectiveThrust;
 
-  const targetFlare = THREE.MathUtils.clamp(
-    (Math.abs(pelvisTurnRateY) * 0.012 + Math.max(0, -_sbPelvisVel.y) * 0.032) * bodyScale,
-    0,
-    0.11 * bodyScale
-  );
-  state.clothFlare = THREE.MathUtils.damp(state.clothFlare, targetFlare, 7, dt);
-  state.clothRippleAmp = THREE.MathUtils.damp(
-    state.clothRippleAmp,
-    Math.min(1, moveSpeed * 0.45 + Math.abs(pelvisTurnRateY) * 0.08),
-    6,
+  if (isSleepCalm) {
+    uniforms.uWindAmp.value = 0;
+    state.clothFlare = THREE.MathUtils.damp(state.clothFlare, 0, 18.0, dt);
+    if (state.clothFlare < 0.0005) state.clothFlare = 0;
+    state.clothRippleAmp = 0;
+    uniforms.uClothFlare.value = state.clothFlare;
+    uniforms.uClothRippleAmp.value = 0;
+    uniforms.uWindAmp.value = 0;
+    state.handBoobPushL.set(0, 0, 0);
+    state.handBoobPushR.set(0, 0, 0);
+    state.handButtPush.set(0, 0, 0);
+    state.handHairPush.set(0, 0, 0);
+
+    // Rapidly settle any remaining spring velocity to complete stillness while keeping natural resting gravity drape
+    const velDamp = Math.exp(-16.0 * dt);
+    state.hairLagVelW.multiplyScalar(velDamp);
+    state.clothLagVelW.multiplyScalar(velDamp);
+    state.boobVelL.multiplyScalar(velDamp);
+    state.boobVelR.multiplyScalar(velDamp);
+    state.buttVel.multiplyScalar(velDamp);
+    if (state.hairLagVelW.lengthSq() < 1e-4) state.hairLagVelW.set(0, 0, 0);
+    if (state.clothLagVelW.lengthSq() < 1e-4) state.clothLagVelW.set(0, 0, 0);
+    if (state.boobVelL.lengthSq() < 1e-4) state.boobVelL.set(0, 0, 0);
+    if (state.boobVelR.lengthSq() < 1e-4) state.boobVelR.set(0, 0, 0);
+    if (state.buttVel.lengthSq() < 1e-4) state.buttVel.set(0, 0, 0);
+
+    const anySpringMoving =
+      state.hairLagVelW.lengthSq() > 0 ||
+      state.clothLagVelW.lengthSq() > 0 ||
+      state.boobVelL.lengthSq() > 0 ||
+      state.boobVelR.lengthSq() > 0 ||
+      state.buttVel.lengthSq() > 0;
+    if (!anySpringMoving) {
+      uniforms.uHairLagW.value.copy(state.hairLagW);
+      uniforms.uClothLagW.value.copy(state.clothLagW);
+      uniforms.uBoobDispL.value.copy(state.boobDispL);
+      uniforms.uBoobDispR.value.copy(state.boobDispR);
+      uniforms.uButtDisp.value.copy(state.buttDisp);
+      return;
+    }
+  }
+
+  const targetWindAmp = !isSleepCalm && activeMotion > 0.004 ? Math.min(2.6, activeMotion * 1.1) : 0;
+  uniforms.uWindAmp.value = THREE.MathUtils.damp(
+    uniforms.uWindAmp.value,
+    targetWindAmp,
+    isSleepCalm ? 18.0 : 7.5,
     dt
   );
+  if (uniforms.uWindAmp.value < 0.004) {
+    uniforms.uWindAmp.value = 0;
+  }
+
+  const vxAir = -(_sbPelvisVel.x * 0.6 + _sbHeadVel.x * 0.4) + state.handHairPush.x * 0.25;
+  const vyAir = Math.max(0, -_sbPelvisVel.y) * 0.45 + state.handHairPush.y * 0.15;
+  const vzAir = -(_sbPelvisVel.z * 0.6 + _sbHeadVel.z * 0.4) + state.handHairPush.z * 0.25;
+  if (vxAir * vxAir + vyAir * vyAir + vzAir * vzAir > 1e-4) {
+    uniforms.uWindDir.value.set(vxAir, vyAir, vzAir).normalize();
+  } else {
+    uniforms.uWindDir.value.set(0, 0.15, -1).normalize();
+  }
+
+  const targetFlare = isSleepCalm
+    ? 0
+    : THREE.MathUtils.clamp(
+        (Math.max(0, Math.abs(pelvisTurnRateY) - (isSleeping ? 0.4 : 0.15)) * 0.015 +
+          Math.max(0, -_sbPelvisVel.y - (isSleeping ? 0.18 : 0.05)) * 0.038 +
+          safeContact * 0.028) *
+          bodyScale,
+        0,
+        0.14 * bodyScale
+      );
+  state.clothFlare = THREE.MathUtils.damp(state.clothFlare, targetFlare, isSleepCalm ? 14.0 : 6.5, dt);
+  if (state.clothFlare < 0.0005) state.clothFlare = 0;
+
+  const targetRipple = isSleepCalm
+    ? 0
+    : Math.min(
+        1.35,
+        Math.max(0, moveSpeed - speedThreshold) * 0.58 +
+          Math.max(0, turnSpeed - turnThreshold) * 0.12 +
+          safeContact * 0.9
+      );
+  state.clothRippleAmp = THREE.MathUtils.damp(
+    state.clothRippleAmp,
+    targetRipple,
+    isSleepCalm ? 14.0 : 6.5,
+    dt
+  );
+  if (state.clothRippleAmp < 0.005) state.clothRippleAmp = 0;
 
   const subSteps = 3;
   const subDt = dt / subSteps;
 
-  // Hair external force: inertial lag behind head velocity/accel + downward gravity drape
+  // Fluid hair spring force: longer trailing silk inertia + real gravity drape + direct hand brush push
+  const gravScale = isSleepCalm ? 2.6 : 5.4;
+  const clothGravScale = isSleepCalm ? 2.4 : 5.2;
   _sbHairExt
     .copy(_sbHeadAcc)
-    .multiplyScalar(-0.045)
-    .addScaledVector(_sbHeadVel, -0.35)
-    .addScaledVector(_sbGravSag, 4.2);
+    .multiplyScalar(isSleepCalm ? -0.02 : -0.105)
+    .addScaledVector(_sbHeadVel, isSleepCalm ? -0.25 : -0.82)
+    .addScaledVector(_sbGravSag, gravScale)
+    .add(state.handHairPush);
 
   // Cloth external force: lag behind pelvis/chest motion + real gravity drape
   _sbClothExt
     .copy(_sbPelvisAcc)
-    .multiplyScalar(-0.055)
-    .addScaledVector(_sbPelvisVel, -0.42)
-    .addScaledVector(_sbGravSag, 4.8);
+    .multiplyScalar(isSleepCalm ? -0.02 : -0.072)
+    .addScaledVector(_sbPelvisVel, isSleepCalm ? -0.2 : -0.58)
+    .addScaledVector(_sbGravSag, clothGravScale);
 
-  // Breast forces (Left & Right independent inertia + rotational chest whip + thrust + gravity sag)
+  // Model-calibrated Breast forces (scaled cleanly to actual measured bust volume!)
+  const bs = THREE.MathUtils.clamp(boobSizeScale, 0.35, 1.85);
+  const boobInertia = 0.065 + 0.055 * bs;
+  const boobStiff = 128 / Math.sqrt(bs);
+  const boobDamp = (isSleepCalm ? 10.5 : 5.4) / Math.pow(bs, 0.25);
+  const boobMaxEx = 0.054 * bodyScale * bs;
+  const contactBounce = safeContact * 1.45;
+
   _sbBoobExtL
     .copy(_sbChestAcc)
-    .multiplyScalar(-0.048)
-    .addScaledVector(_sbChestFwd, chestTurnRateY * 0.14 - thrustImpulse)
-    .addScaledVector(_sbChestRight, -Math.abs(chestTurnRateY) * 0.04)
-    .addScaledVector(_sbGravSag, 2.2)
-    .addScaledVector(THREE.Object3D.DEFAULT_UP, -0.55 - thrustImpulse * 0.35);
+    .multiplyScalar(isSleepCalm ? 0 : -boobInertia)
+    .addScaledVector(_sbChestFwd, chestTurnRateY * 0.26 * bs - thrustImpulse * 1.4 * bs - contactBounce)
+    .addScaledVector(_sbChestRight, -Math.abs(chestTurnRateY) * 0.09 * bs)
+    .addScaledVector(_sbGravSag, 3.8 * bs)
+    .addScaledVector(THREE.Object3D.DEFAULT_UP, (-1.15 - thrustImpulse * 0.45 - contactBounce * 0.35) * bs)
+    .add(state.handBoobPushL);
 
   _sbBoobExtR
     .copy(_sbChestAcc)
-    .multiplyScalar(-0.048)
-    .addScaledVector(_sbChestFwd, -chestTurnRateY * 0.14 - thrustImpulse)
-    .addScaledVector(_sbChestRight, Math.abs(chestTurnRateY) * 0.04)
-    .addScaledVector(_sbGravSag, 2.2)
-    .addScaledVector(THREE.Object3D.DEFAULT_UP, -0.55 - thrustImpulse * 0.35);
+    .multiplyScalar(isSleepCalm ? 0 : -boobInertia)
+    .addScaledVector(_sbChestFwd, -chestTurnRateY * 0.26 * bs - thrustImpulse * 1.4 * bs - contactBounce)
+    .addScaledVector(_sbChestRight, Math.abs(chestTurnRateY) * 0.09 * bs)
+    .addScaledVector(_sbGravSag, 3.8 * bs)
+    .addScaledVector(THREE.Object3D.DEFAULT_UP, (-1.15 - thrustImpulse * 0.45 - contactBounce * 0.35) * bs)
+    .add(state.handBoobPushR);
 
   // Glute force
   _sbButtExt
     .copy(_sbPelvisAcc)
-    .multiplyScalar(-0.042)
-    .addScaledVector(_sbChestFwd, thrustImpulse * 1.15)
-    .addScaledVector(_sbGravSag, 1.8)
-    .addScaledVector(THREE.Object3D.DEFAULT_UP, -0.35);
+    .multiplyScalar(isSleepCalm ? 0 : -0.085)
+    .addScaledVector(_sbChestFwd, thrustImpulse * 1.75 + contactBounce * 0.9)
+    .addScaledVector(_sbGravSag, 3.0)
+    .addScaledVector(THREE.Object3D.DEFAULT_UP, -0.82 - thrustImpulse * 0.42)
+    .add(state.handButtPush);
+
+  // Decay instantaneous hand-push accumulators cleanly each step
+  state.handBoobPushL.multiplyScalar(0.35);
+  state.handBoobPushR.multiplyScalar(0.35);
+  state.handButtPush.multiplyScalar(0.35);
+  state.handHairPush.multiplyScalar(0.45);
 
   for (let s = 0; s < subSteps; s++) {
     integrateSpring3(
       state.hairLagW,
       state.hairLagVelW,
       _sbHairExt,
-      58,
-      5.4,
-      0.14 * bodyScale,
+      34,
+      isSleepCalm ? 8.5 : 3.4,
+      0.23 * bodyScale,
       subDt
     );
     integrateSpring3(
       state.clothLagW,
       state.clothLagVelW,
       _sbClothExt,
-      64,
-      5.8,
-      0.16 * bodyScale,
+      58,
+      isSleepCalm ? 11.0 : 5.6,
+      0.18 * bodyScale,
       subDt
     );
     integrateSpring3(
       state.boobDispL,
       state.boobVelL,
       _sbBoobExtL,
-      190,
-      10.8,
-      0.032 * bodyScale,
+      boobStiff,
+      boobDamp,
+      boobMaxEx,
       subDt
     );
     integrateSpring3(
       state.boobDispR,
       state.boobVelR,
       _sbBoobExtR,
-      190,
-      10.8,
-      0.032 * bodyScale,
+      boobStiff,
+      boobDamp,
+      boobMaxEx,
       subDt
     );
     integrateSpring3(
       state.buttDisp,
       state.buttVel,
       _sbButtExt,
-      220,
-      12.4,
-      0.026 * bodyScale,
+      122,
+      isSleepCalm ? 12.0 : 6.4,
+      0.046 * bodyScale,
       subDt
     );
   }

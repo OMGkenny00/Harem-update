@@ -785,17 +785,18 @@ export function createVrLeftHandMenu(
           );
         });
 
+        const inSleepMode = selected.mode === 'sleep';
         drawBtn(
           'thrust-toggle',
           28,
           368,
           196,
           44,
-          selected.thrustEnabled ? 'Thrust: ON' : 'Thrust: OFF',
-          selected.thrustEnabled,
-          '#f43f5e',
+          inSleepMode ? 'Thrust: Off (Sleep)' : selected.thrustEnabled ? 'Thrust: ON' : 'Thrust: OFF',
+          !inSleepMode && selected.thrustEnabled,
+          inSleepMode ? '#334155' : '#f43f5e',
           () => callbacks.onToggleThrust(selected.instanceId),
-          17
+          16
         );
         drawBtn(
           'thrust-spd-down',
@@ -893,9 +894,13 @@ export function createVrLeftHandMenu(
           420,
           314,
           44,
-          selected.lookAtPlayer ? 'Head Follow: ON' : 'Head Follow: OFF',
-          selected.lookAtPlayer,
-          '#10b981',
+          inSleepMode
+            ? 'Head Follow: Off (Sleep)'
+            : selected.lookAtPlayer
+              ? 'Head Follow: ON'
+              : 'Head Follow: OFF',
+          !inSleepMode && selected.lookAtPlayer,
+          inSleepMode ? '#334155' : '#10b981',
           () => callbacks.onToggleLookAtPlayer(selected.instanceId),
           17
         );

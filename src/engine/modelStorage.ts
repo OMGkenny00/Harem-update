@@ -12,7 +12,12 @@ import {
   ModelToggleItem,
   ModelToggleKind,
   ToggleCategory,
+  UnityJointConstraintSpec,
   UnityMaterialBinding,
+  UnityPackageConstraints,
+  UnityPhysBoneConstraintSpec,
+  UnityTransformConstraintSource,
+  UnityTransformConstraintSpec,
   VrcActionTarget,
   VrcExtractedControl,
 } from '../types/sanctuary';
@@ -193,9 +198,27 @@ export async function mergeStoredModels(
   }
   if (records.length < 2) return null;
 
+  const isAddonName = (n: string) =>
+    /(?:outfit|cloth|dress|shirt|skirt|hoodie|sweater|jacket|pant|short|shoe|boot|sock|hair|wig|acc|hat|ear|tail|wing|bra|lingerie|bikini|underwear)/i.test(
+      n
+    ) ||
+    (/(?:^|[._/\s-])(?:head|face|eyes?)(?:[._/\s-]|$)/i.test(n) &&
+      !/(?:body|base|avatar|character|full)/i.test(n));
+  const isBaseName = (n: string) =>
+    /(?:body|base|avatar|character|main|full)/i.test(n) && !isAddonName(n);
+
   records.sort((a, b) => {
     if (a.format === 'vrm' && b.format !== 'vrm') return -1;
     if (b.format === 'vrm' && a.format !== 'vrm') return 1;
+    const aScore =
+      (isBaseName(a.name) ? 3 : 0) -
+      (isAddonName(a.name) ? 2 : 0) +
+      ((a.vrcControls?.length ?? 0) > 0 ? 1 : 0);
+    const bScore =
+      (isBaseName(b.name) ? 3 : 0) -
+      (isAddonName(b.name) ? 2 : 0) +
+      ((b.vrcControls?.length ?? 0) > 0 ? 1 : 0);
+    if (aScore !== bScore) return bScore - aScore;
     return b.data.byteLength - a.data.byteLength;
   });
 
@@ -210,6 +233,16 @@ export async function mergeStoredModels(
   const hiddenSet = new Set<string>(primary.prefabHiddenMeshes ?? []);
   const activeSet = new Set<string>(primary.prefabActiveMeshes ?? []);
   const physBoneSet = new Set<string>(primary.physBoneNames ?? []);
+  const jointSpecs: UnityJointConstraintSpec[] = [
+    ...(primary.unityConstraints?.joints ?? []),
+  ];
+  const physBoneSpecsByKey = new Map<string, UnityPhysBoneConstraintSpec>();
+  (primary.unityConstraints?.physBones ?? []).forEach((pb) => {
+    physBoneSpecsByKey.set(pb.rootBone.toLowerCase(), pb);
+  });
+  const transformSpecs: UnityTransformConstraintSpec[] = [
+    ...(primary.unityConstraints?.transforms ?? []),
+  ];
 
   for (let i = 1; i < records.length; i++) {
     const sec = records[i];
@@ -223,7 +256,25 @@ export async function mergeStoredModels(
     (sec.prefabHiddenMeshes ?? []).forEach((n) => hiddenSet.add(n));
     (sec.prefabActiveMeshes ?? []).forEach((n) => activeSet.add(n));
     (sec.physBoneNames ?? []).forEach((n) => physBoneSet.add(n));
+    (sec.unityConstraints?.joints ?? []).forEach((j) => jointSpecs.push(j));
+    (sec.unityConstraints?.physBones ?? []).forEach((pb) => {
+      const k = pb.rootBone.toLowerCase();
+      if (!physBoneSpecsByKey.has(k)) physBoneSpecsByKey.set(k, pb);
+    });
+    (sec.unityConstraints?.transforms ?? []).forEach((tc) => transformSpecs.push(tc));
   }
+
+  const mergedUnityConstraints: UnityPackageConstraints | undefined =
+    jointSpecs.length > 0 || physBoneSpecsByKey.size > 0 || transformSpecs.length > 0
+      ? {
+          joints: jointSpecs.length > 0 ? jointSpecs : undefined,
+          physBones:
+            physBoneSpecsByKey.size > 0
+              ? Array.from(physBoneSpecsByKey.values())
+              : undefined,
+          transforms: transformSpecs.length > 0 ? transformSpecs : undefined,
+        }
+      : undefined;
 
   const combined: ImportedModelRecord = {
     id: `merged_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -238,6 +289,7 @@ export async function mergeStoredModels(
     prefabHiddenMeshes: Array.from(hiddenSet),
     prefabActiveMeshes: Array.from(activeSet),
     physBoneNames: Array.from(physBoneSet),
+    unityConstraints: mergedUnityConstraints,
     addedAt: Date.now(),
   };
 
@@ -410,7 +462,7 @@ function parseUnityMaterialYaml(
 ): UnityMaterialBinding | null {
   const nameMatch = yamlText.match(/m_Name:\s*(.+)/);
   if (!nameMatch) return null;
-  const matName = nameMatch[1].trim();
+  const matName = nameMatch[1].trim().replace(/^['"]|['"]$/g, '');
 
   const findTexGuid = (slotName: string): string | undefined => {
     // Unity .mat YAML always uses `- _MainTex:` (with space after hyphen)
@@ -443,7 +495,8 @@ function parseUnityMaterialYaml(
     const r = Math.max(0, Math.min(1, parseFloat(colMatch[1]) || 0));
     const g = Math.max(0, Math.min(1, parseFloat(colMatch[2]) || 0));
     const b = Math.max(0, Math.min(1, parseFloat(colMatch[3]) || 0));
-    const a = Math.max(0, Math.min(1, parseFloat(colMatch[4]) || 1));
+    const parsedA = parseFloat(colMatch[4]);
+    const a = Math.max(0, Math.min(1, Number.isFinite(parsedA) ? parsedA : 1));
     // Guard against Unity missing-shader magenta placeholder (1, 0, 1)
     const isErrorMagenta = r > 0.9 && g < 0.1 && b > 0.9;
     if (!isErrorMagenta) {
@@ -451,10 +504,17 @@ function parseUnityMaterialYaml(
     }
   }
 
-  const modeMatch = yamlText.match(/(?:_Mode|_RenderingMode|_TransparentMode):\s*(\d+)/);
+  // Handle Unity Standard (_Mode), Poiyomi (_Mode/_BlendMode/_AlphaToMask), lilToon (_TransparentMode), and UTS2 (_Clipping)
+  const modeMatch = yamlText.match(/(?:_Mode|_RenderingMode|_TransparentMode|_BlendMode):\s*(\d+)/);
   const modeVal = modeMatch ? parseInt(modeMatch[1], 10) : 0;
   const cullMatch = yamlText.match(/_Cull(?:Mode)?:\s*(\d+)/);
   const cullVal = cullMatch ? parseInt(cullMatch[1], 10) : -1;
+  const zWriteMatch = yamlText.match(/_ZWrite:\s*(\d+)/);
+  const zWriteVal = zWriteMatch ? parseInt(zWriteMatch[1], 10) : -1;
+  const alphaToMaskMatch = yamlText.match(/(?:_AlphaToMask|_Clipping|_Is_PassCut|_AlphaTest):\s*(\d+)/);
+  const alphaToMaskVal = alphaToMaskMatch ? parseInt(alphaToMaskMatch[1], 10) : 0;
+  const renderTypeMatch = yamlText.match(/RenderType:\s*([A-Za-z0-9_]+)/);
+  const renderTypeTag = (renderTypeMatch?.[1] || '').toLowerCase();
 
   // Strip Unity m_InvalidKeywords list so inactive keywords don't trigger Cutout/Transparent on opaque skin!
   const cleanedYaml = yamlText.replace(
@@ -462,20 +522,25 @@ function parseUnityMaterialYaml(
     ''
   );
   const isOpaqueAnatomicalSkin =
-    modeVal === 0 &&
-    /(?:face|skin|head|body|torso|eye(?:ball|s|white)?|sclera)/i.test(matName) &&
-    !/(?:lash|brow|hair|tear|cornea|shadow|wing|ear|tail)/i.test(matName);
+    (modeVal === 0 || zWriteVal === 1 || renderTypeTag === 'opaque') &&
+    /(?:face|skin|head|body|torso|thigh|leg|arm|hand|foot|feet|ear(?!ring)|nipple|mouth|teeth|tongue|lip|nail|eye(?:ball|s|white)?|sclera|肌|顔|体|素体)/i.test(
+      matName
+    ) &&
+    !/(?:lash|brow|hair|tear|cornea|glass|lens|shadow|wing|tail|lace|frill)/i.test(matName);
 
-  // NOTE: Unity serializes default `_Cutoff: 0.5` on opaque materials too—only treat as Cutout when mode/valid-keyword is Cutout!
+  // NOTE: Unity serializes default `_Cutoff: 0.5` on opaque materials too—only treat as Cutout when mode/tag/valid-keyword indicates Cutout!
   const isCutout =
     !isOpaqueAnatomicalSkin &&
     (modeVal === 1 ||
-      /_ALPHATEST_ON|_CUTOUT|\b_AlphaTest:\s*1\b/i.test(cleanedYaml));
+      alphaToMaskVal === 1 ||
+      renderTypeTag === 'transparentcutout' ||
+      /_ALPHATEST_ON|_CUTOUT/i.test(cleanedYaml));
   const isTransparent =
     !isOpaqueAnatomicalSkin &&
     !isCutout &&
     (modeVal === 2 ||
       modeVal === 3 ||
+      renderTypeTag === 'transparent' ||
       /_ALPHABLEND_ON|_ALPHAPREMULTIPLY_ON/i.test(cleanedYaml));
   const doubleSide = cullVal === 0 || isCutout;
 
@@ -497,6 +562,8 @@ interface PrefabSummary {
   hiddenNames: Set<string>;
   activeNames: Set<string>;
   physBoneNames: Set<string>;
+  modularControls: VrcExtractedControl[];
+  unityConstraints?: UnityPackageConstraints;
 }
 
 function parseMetaRecycleNames(metaText: string): Map<string, string> {
@@ -518,74 +585,397 @@ function parseMetaRecycleNames(metaText: string): Map<string, string> {
   return map;
 }
 
+interface UnityYamlAsset {
+  guid: string;
+  pathname: string;
+  text: string;
+}
+
+function isAddonAssetPath(p: string): boolean {
+  return (
+    /(?:outfit|cloth|dress|shirt|skirt|hoodie|sweater|jacket|pant|short|shoe|boot|sock|hair|wig|acc|hat|ear|tail|wing|bra|lingerie|bikini|underwear|glove|choker|stocking)/i.test(
+      p
+    ) ||
+    (/(?:^|[._/\s-])(?:head|face|eyes?)(?:[._/\s-]|$)/i.test(p) &&
+      !/(?:body|base|avatar|character|full)/i.test(p))
+  );
+}
+
+function isBaseBodyAssetPath(p: string): boolean {
+  return /(?:body|base|avatar|character|main|full)/i.test(p) && !isAddonAssetPath(p);
+}
+
 function parseUnityPrefabs(
-  prefabTexts: string[],
-  fbxFileIdToNameByGuid: Map<string, Map<string, string>>
+  prefabAssets: UnityYamlAsset[],
+  sceneAssets: UnityYamlAsset[],
+  fbxFileIdToNameByGuid: Map<string, Map<string, string>>,
+  packageFilename = ''
 ): PrefabSummary {
   const referencedModelGuids = new Set<string>();
   const hiddenNames = new Set<string>();
   const activeNames = new Set<string>();
   const physBoneNames = new Set<string>();
+  const modularControls: VrcExtractedControl[] = [];
+  const jointSpecs: UnityJointConstraintSpec[] = [];
+  const physBoneSpecByRoot = new Map<string, UnityPhysBoneConstraintSpec>();
+  const transformSpecs: UnityTransformConstraintSpec[] = [];
   let rootMenuGuid: string | undefined;
 
-  // Strictly prefer real VRChat Avatar Descriptor prefabs so standalone outfit/Quest prefabs don't pull extra outfit FBXs or unhide unused jumpsuits
-  const descriptorPrefabs = prefabTexts.filter((t) =>
-    /expressionsMenu:|VRCAvatarDescriptor|PipelineManager/i.test(t)
-  );
-  const hasAvatarDescriptor = descriptorPrefabs.length > 0;
-  const sourcePrefabs = hasAvatarDescriptor
-    ? descriptorPrefabs
-    : prefabTexts.filter((t) => /m_SourcePrefab:/i.test(t));
-  const visibilityPrefabs =
-    sourcePrefabs.length > 0 ? sourcePrefabs : prefabTexts;
+  const prefabByGuid = new Map<string, UnityYamlAsset>();
+  for (const p of prefabAssets) {
+    prefabByGuid.set(p.guid, p);
+  }
 
-  for (const text of prefabTexts) {
-    const collectVis = visibilityPrefabs.includes(text);
+  const pkgStem = normalizeMatKey(stripExt(packageFilename));
 
-    // Find PrefabInstance m_SourcePrefab GUIDs (only from descriptor/main prefabs when present)
-    if (collectVis) {
-      const srcMatches = text.matchAll(
-        /m_SourcePrefab:\s*\{[^}]*guid:\s*([0-9a-fA-F]{32})/g
-      );
-      for (const m of srcMatches) {
-        referencedModelGuids.add(m[1].toLowerCase());
-      }
-    }
-
-    // Find VRCAvatarDescriptor root expressionsMenu GUID
-    const menuMatch = text.match(
-      /expressionsMenu:\s*\{[^}]*guid:\s*([0-9a-fA-F]{32})/
+  const isQuestVariantPath = (p: string) =>
+    /(?:^|[/_.-])(?:quest|android|mobile|fallback|poor|very[._-]?poor|low[._-]?(?:poly|perf)|opt(?:imized)?|decimate|backup|old|legacy|archive)(?:[/_.-]|$)/i.test(
+      p
     );
-    if (menuMatch && !rootMenuGuid) {
-      rootMenuGuid = menuMatch[1].toLowerCase();
+
+  const scoreYamlCandidate = (item: UnityYamlAsset): number => {
+    const pLower = item.pathname.toLowerCase();
+    const baseLower = getBaseName(item.pathname).toLowerCase();
+    const baseNorm = normalizeMatKey(stripExt(getBaseName(item.pathname)));
+    let s = 0;
+    if (/VRCAvatarDescriptor/i.test(item.text)) s += 50;
+    if (/expressionsMenu:/i.test(item.text)) s += 40;
+    if (/PipelineManager/i.test(item.text)) s += 15;
+    if (pkgStem && baseNorm === pkgStem) s += 35;
+    else if (pkgStem && (baseNorm.includes(pkgStem) || pkgStem.includes(baseNorm))) s += 18;
+    if (isQuestVariantPath(pLower)) s -= 80;
+    if (/(?:variant|alt|copy|test|demo|sps|dps|tpa|naked|nude|nsfw[._-]?only)/i.test(baseLower)) {
+      s -= 18;
     }
+    if (/prefab/i.test(pLower) && !/backup|old/i.test(pLower)) s += 6;
+    // Slight preference for cleaner, shorter filenames (e.g., "Kikyo.prefab" over "Kikyo_Medium_v2.prefab")
+    s -= Math.min(12, baseLower.length * 0.15);
+    return s;
+  };
 
-    // Map GameObject & Transform fileIDs -> names so PhysBones / DynamicBones resolve to exact bone names
+  const descriptorPrefabsAll = prefabAssets.filter((p) =>
+    /expressionsMenu:|VRCAvatarDescriptor|PipelineManager/i.test(p.text)
+  );
+  const desktopDescriptorPrefabs = descriptorPrefabsAll.filter(
+    (p) => !isQuestVariantPath(p.pathname)
+  );
+  const descriptorPrefabs =
+    desktopDescriptorPrefabs.length > 0
+      ? desktopDescriptorPrefabs
+      : descriptorPrefabsAll;
+
+  const descriptorScenesAll = sceneAssets.filter((s) =>
+    /expressionsMenu:|VRCAvatarDescriptor|PipelineManager/i.test(s.text)
+  );
+  const desktopDescriptorScenes = descriptorScenesAll.filter(
+    (s) => !isQuestVariantPath(s.pathname)
+  );
+  const descriptorScenes =
+    desktopDescriptorScenes.length > 0
+      ? desktopDescriptorScenes
+      : descriptorScenesAll;
+
+  const hasAvatarDescriptor =
+    descriptorPrefabs.length > 0 || descriptorScenes.length > 0;
+
+  // Pick a SINGLE primary root descriptor prefab/scene so multiple avatar variants in the same .unitypackage never stack on top of each other!
+  let seedAssets: UnityYamlAsset[] = [];
+  if (descriptorPrefabs.length > 0) {
+    const sorted = [...descriptorPrefabs].sort(
+      (a, b) => scoreYamlCandidate(b) - scoreYamlCandidate(a)
+    );
+    seedAssets = [sorted[0]];
+  } else if (descriptorScenes.length > 0) {
+    const sorted = [...descriptorScenes].sort(
+      (a, b) => scoreYamlCandidate(b) - scoreYamlCandidate(a)
+    );
+    seedAssets = [sorted[0]];
+  } else {
+    const refPrefabsAll = prefabAssets.filter((p) =>
+      /(?:m_SourcePrefab:|m_Mesh:|m_Avatar:)/i.test(p.text)
+    );
+    const desktopRefPrefabs = refPrefabsAll.filter(
+      (p) => !isQuestVariantPath(p.pathname)
+    );
+    const candidates =
+      desktopRefPrefabs.length > 0
+        ? desktopRefPrefabs
+        : refPrefabsAll.length > 0
+          ? refPrefabsAll
+          : sceneAssets.length > 0
+            ? sceneAssets
+            : prefabAssets;
+    if (candidates.length > 0) {
+      const sorted = [...candidates].sort(
+        (a, b) => scoreYamlCandidate(b) - scoreYamlCandidate(a)
+      );
+      seedAssets = [sorted[0]];
+    }
+  }
+
+  // Expand nested prefabs transitively from ONLY the chosen primary root, pruning inactive/sibling avatar subtrees
+  const visitedAssetGuids = new Set<string>();
+  const collectAssetQueue: UnityYamlAsset[] = [...seedAssets];
+  const activeYamlOrder: UnityYamlAsset[] = [];
+  const activeYamlSet = new Set<UnityYamlAsset>();
+
+  const analyzeYamlHierarchy = (text: string) => {
     const goIdToName = new Map<string, string>();
-    const trIdToName = new Map<string, string>();
-
+    const goSelfActive = new Map<string, boolean>();
     const goBlocks = text.split(/^--- !u!1 &/m);
     for (let i = 1; i < goBlocks.length; i++) {
       const blk = goBlocks[i];
       const idM = blk.match(/^(\d+)/);
       const nameM = blk.match(/m_Name:\s*([^\r\n]+)/);
       const actM = blk.match(/m_IsActive:\s*(\d+)/);
-      if (nameM) {
-        const goName = nameM[1].trim();
-        if (goName) {
-          if (idM) goIdToName.set(idM[1], goName);
-          if (collectVis && actM) {
-            if (actM[1] === '0') {
-              hiddenNames.add(goName);
-            } else {
-              activeNames.add(goName);
-            }
-          }
+      if (idM) {
+        goSelfActive.set(idM[1], !actM || actM[1] !== '0');
+        if (nameM) {
+          const goName = nameM[1].trim();
+          if (goName) goIdToName.set(idM[1], goName);
         }
       }
     }
 
-    // Also parse Unity PrefabInstance m_Modification m_IsActive overrides (how FBX sub-meshes/jumpsuits are turned off in prefabs!)
+    const trToGo = new Map<string, string>();
+    const goToTr = new Map<string, string>();
+    const trFather = new Map<string, string>();
+    const trIdToName = new Map<string, string>();
+    const trBlocks = text.split(/^--- !u!4 &/m);
+    for (let i = 1; i < trBlocks.length; i++) {
+      const blk = trBlocks[i];
+      const idM = blk.match(/^(\d+)/);
+      if (!idM) continue;
+      const trId = idM[1];
+      const goRefM = blk.match(/m_GameObject:\s*\{fileID:\s*(\d+)\}/);
+      const fatherM = blk.match(/m_Father:\s*\{fileID:\s*(\d+)\}/);
+      if (fatherM && fatherM[1] !== '0') {
+        trFather.set(trId, fatherM[1]);
+      }
+      if (goRefM) {
+        const goId = goRefM[1];
+        trToGo.set(trId, goId);
+        goToTr.set(goId, trId);
+        const goName = goIdToName.get(goId);
+        if (goName) trIdToName.set(trId, goName);
+      }
+    }
+
+    const getRootTr = (trId: string): string => {
+      let cur = trId;
+      const guard = new Set<string>();
+      while (trFather.has(cur) && !guard.has(cur)) {
+        guard.add(cur);
+        cur = trFather.get(cur)!;
+      }
+      return cur;
+    };
+
+    const trEffectiveActiveCache = new Map<string, boolean>();
+    const isTrEffectiveActive = (trId: string): boolean => {
+      if (trEffectiveActiveCache.has(trId)) return trEffectiveActiveCache.get(trId)!;
+      let cur: string | undefined = trId;
+      const chain: string[] = [];
+      const guard = new Set<string>();
+      let ok = true;
+      while (cur && !guard.has(cur)) {
+        guard.add(cur);
+        chain.push(cur);
+        const goId = trToGo.get(cur);
+        if (goId && goSelfActive.get(goId) === false) {
+          ok = false;
+          break;
+        }
+        cur = trFather.get(cur);
+      }
+      if (!ok) {
+        for (const c of chain) trEffectiveActiveCache.set(c, false);
+        return false;
+      }
+      for (const c of chain) trEffectiveActiveCache.set(c, true);
+      return true;
+    };
+
+    // Detect multiple VRCAvatarDescriptor roots inside a single scene/prefab and pick ONLY the winning active root
+    const descriptorRoots = new Set<string>();
+    const descBlocks = text.split(/^--- !u!114 &/m);
+    for (let i = 1; i < descBlocks.length; i++) {
+      const blk = descBlocks[i].split(/^--- !u!/m)[0];
+      if (!/(?:VRCAvatarDescriptor|expressionsMenu:|PipelineManager)/i.test(blk)) continue;
+      const goRefM = blk.match(/m_GameObject:\s*\{fileID:\s*(\d+)\}/);
+      if (!goRefM) continue;
+      const trId = goToTr.get(goRefM[1]);
+      if (trId) descriptorRoots.add(getRootTr(trId));
+    }
+
+    let winningDescRoot: string | null = null;
+    if (descriptorRoots.size > 1) {
+      let bestScore = -1e9;
+      for (const rTr of descriptorRoots) {
+        const goId = trToGo.get(rTr);
+        const rName = (goId ? goIdToName.get(goId) : '') ?? '';
+        const rNorm = normalizeMatKey(rName);
+        let s = isTrEffectiveActive(rTr) ? 100 : -200;
+        if (pkgStem && rNorm === pkgStem) s += 40;
+        else if (pkgStem && (rNorm.includes(pkgStem) || pkgStem.includes(rNorm))) s += 20;
+        if (isQuestVariantPath(rName)) s -= 90;
+        if (/(?:variant|alt|copy|test|demo|jumpsuit|suit|backup|old)/i.test(rName)) s -= 25;
+        if (s > bestScore) {
+          bestScore = s;
+          winningDescRoot = rTr;
+        }
+      }
+    }
+
+    const isInWinningSubtree = (trId: string | undefined): boolean => {
+      if (!winningDescRoot || !trId) return true;
+      return getRootTr(trId) === winningDescRoot;
+    };
+
+    // Parse PrefabInstance (!u!1001) blocks to detect disabled prefab instances (m_IsActive: 0 on root or inactive parent)
+    const disabledPrefabInstGuids = new Set<string>();
+    const activePrefabInstGuids = new Set<string>();
+    const piBlocks = text.split(/^--- !u!1001 &/m);
+    for (let i = 1; i < piBlocks.length; i++) {
+      const blk = piBlocks[i].split(/^--- !u!/m)[0];
+      const srcM = blk.match(/m_SourcePrefab:\s*\{[^}]*guid:\s*([0-9a-fA-F]{32})/);
+      if (!srcM) continue;
+      const srcGuid = srcM[1].toLowerCase();
+      const parentTrM = blk.match(/m_TransformParent:\s*\{fileID:\s*(\d+)\}/);
+      const parentTr = parentTrM && parentTrM[1] !== '0' ? parentTrM[1] : undefined;
+      const parentInactive = parentTr ? !isTrEffectiveActive(parentTr) : false;
+      const outsideWinning = parentTr ? !isInWinningSubtree(parentTr) : false;
+
+      // Check if root of PrefabInstance itself was deactivated via m_Modification
+      let rootDeactivated = false;
+      const modMatches = blk.matchAll(
+        /target:\s*\{fileID:\s*(\d+),\s*guid:\s*([0-9a-fA-F]{32})[^}]*\}[\r\n]+\s*propertyPath:\s*m_IsActive[\r\n]+\s*value:\s*(\d+)/g
+      );
+      for (const mm of modMatches) {
+        const fid = mm[1];
+        const val = mm[3];
+        if (
+          val === '0' &&
+          (fid === '100000' || fid === '919132149155446097')
+        ) {
+          rootDeactivated = true;
+        }
+      }
+
+      if (parentInactive || outsideWinning || rootDeactivated) {
+        disabledPrefabInstGuids.add(srcGuid);
+      } else {
+        activePrefabInstGuids.add(srcGuid);
+      }
+    }
+
+    return {
+      goIdToName,
+      goSelfActive,
+      trToGo,
+      goToTr,
+      trIdToName,
+      isTrEffectiveActive,
+      isInWinningSubtree,
+      winningDescRoot,
+      disabledPrefabInstGuids,
+      activePrefabInstGuids,
+    };
+  };
+
+  while (collectAssetQueue.length > 0) {
+    const cur = collectAssetQueue.shift()!;
+    if (visitedAssetGuids.has(cur.guid)) continue;
+    visitedAssetGuids.add(cur.guid);
+    activeYamlSet.add(cur);
+    activeYamlOrder.push(cur);
+
+    const hInfo = analyzeYamlHierarchy(cur.text);
+
+    // Scan blocks individually so disabled/sibling-avatar subtrees don't pull extra avatar FBXs
+    const docSections = cur.text.split(/^(?=--- !u!)/m);
+    for (const sec of docSections) {
+      if (!/(?:m_SourcePrefab|m_Mesh|m_Avatar|m_Model):/i.test(sec)) continue;
+      if (/^--- !u!1001\b/.test(sec)) {
+        const srcM = sec.match(/m_SourcePrefab:\s*\{[^}]*guid:\s*([0-9a-fA-F]{32})/);
+        if (srcM) {
+          const g = srcM[1].toLowerCase();
+          if (hInfo.disabledPrefabInstGuids.has(g) && !hInfo.activePrefabInstGuids.has(g)) {
+            continue;
+          }
+        }
+      } else {
+        const goRefM = sec.match(/m_GameObject:\s*\{fileID:\s*(\d+)\}/);
+        if (goRefM) {
+          const trId = hInfo.goToTr.get(goRefM[1]);
+          if (trId && (!hInfo.isInWinningSubtree(trId) || !hInfo.isTrEffectiveActive(trId))) {
+            // Skip m_Mesh / m_Avatar references belonging to disabled or sibling avatar subtrees
+            continue;
+          }
+        }
+      }
+
+      const refMatches = sec.matchAll(
+        /(?:m_SourcePrefab|m_Mesh|m_Avatar|m_Model):\s*\{[^}]*guid:\s*([0-9a-fA-F]{32})/g
+      );
+      for (const rm of refMatches) {
+        const targetGuid = rm[1].toLowerCase();
+        if (
+          hInfo.disabledPrefabInstGuids.has(targetGuid) &&
+          !hInfo.activePrefabInstGuids.has(targetGuid)
+        ) {
+          continue;
+        }
+        referencedModelGuids.add(targetGuid);
+        const nestedPrefab = prefabByGuid.get(targetGuid);
+        if (nestedPrefab && !visitedAssetGuids.has(targetGuid)) {
+          collectAssetQueue.push(nestedPrefab);
+        }
+      }
+    }
+  }
+
+  // Process nested prefabs first, root seed LAST so root PrefabInstance m_IsActive overrides win cleanly
+  const orderedActiveYaml = [...activeYamlOrder].reverse();
+  const inactiveActiveSet = new Set(
+    [...prefabAssets, ...sceneAssets].filter((item) => !activeYamlSet.has(item))
+  );
+  const allYamlAssets = [...orderedActiveYaml, ...inactiveActiveSet];
+  for (const item of allYamlAssets) {
+    const text = item.text;
+    const collectVis = activeYamlSet.has(item);
+    const hInfo = analyzeYamlHierarchy(text);
+    const { goIdToName, trIdToName, goToTr, goSelfActive, isTrEffectiveActive, isInWinningSubtree } = hInfo;
+
+    // Find VRCAvatarDescriptor root expressionsMenu GUID
+    if (!rootMenuGuid && (collectVis || !hasAvatarDescriptor)) {
+      const menuMatch = text.match(
+        /expressionsMenu:\s*\{[^}]*guid:\s*([0-9a-fA-F]{32})/
+      );
+      if (menuMatch) {
+        rootMenuGuid = menuMatch[1].toLowerCase();
+      }
+    }
+
+    // Propagate parent m_IsActive: 0 down the Transform hierarchy so disabled variant folders hide ALL child meshes!
+    if (collectVis) {
+      for (const [goId, goName] of goIdToName.entries()) {
+        const trId = goToTr.get(goId);
+        if (trId && !isInWinningSubtree(trId)) continue;
+        const effectiveActive = trId
+          ? isTrEffectiveActive(trId)
+          : goSelfActive.get(goId) !== false;
+        if (!effectiveActive) {
+          hiddenNames.add(goName);
+          activeNames.delete(goName);
+        } else {
+          activeNames.add(goName);
+          hiddenNames.delete(goName);
+        }
+      }
+    }
+
+    // Also parse Unity PrefabInstance m_Modification m_IsActive overrides (how FBX sub-meshes/outfits are turned off in prefabs!)
     if (collectVis && fbxFileIdToNameByGuid.size > 0) {
       const modMatches = text.matchAll(
         /target:\s*\{fileID:\s*(\d+),\s*guid:\s*([0-9a-fA-F]{32})[^}]*\}[\r\n]+\s*propertyPath:\s*m_IsActive[\r\n]+\s*value:\s*(\d+)/g
@@ -598,41 +988,315 @@ function parseUnityPrefabs(
         if (targetName) {
           if (val === '0') {
             hiddenNames.add(targetName);
+            activeNames.delete(targetName);
           } else {
             activeNames.add(targetName);
+            hiddenNames.delete(targetName);
           }
         }
       }
     }
 
-    const trBlocks = text.split(/^--- !u!4 &/m);
-    for (let i = 1; i < trBlocks.length; i++) {
-      const blk = trBlocks[i];
+    const rbIdToName = new Map<string, string>();
+    const rbBlocks = text.split(/^--- !u!54 &/m);
+    for (let i = 1; i < rbBlocks.length; i++) {
+      const blk = rbBlocks[i];
       const idM = blk.match(/^(\d+)/);
       const goRefM = blk.match(/m_GameObject:\s*\{fileID:\s*(\d+)\}/);
       if (idM && goRefM) {
         const goName = goIdToName.get(goRefM[1]);
-        if (goName) trIdToName.set(idM[1], goName);
+        if (goName) rbIdToName.set(idM[1], goName);
       }
     }
 
-    // Extract VRCPhysBone (rootTransform) and DynamicBone (m_Root) targets
-    const mbBlocks = text.split(/^--- !u!114 &/m);
-    for (let i = 1; i < mbBlocks.length; i++) {
-      const blk = mbBlocks[i];
-      if (!/(?:rootTransform|m_Root):/i.test(blk)) continue;
-      if (!/(?:spring|pull|stiffness|elasticity|immobile|damping|gravity)/i.test(blk)) continue;
-      const rootRefM = blk.match(/(?:rootTransform|m_Root):\s*\{fileID:\s*(\d+)\}/);
-      if (rootRefM && rootRefM[1] !== '0') {
-        const tName = trIdToName.get(rootRefM[1]) ?? goIdToName.get(rootRefM[1]);
-        if (tName) physBoneNames.add(tName);
-      } else {
+    const resolveObjRef = (fileId: string, guid?: string): string | undefined => {
+      if (!fileId || fileId === '0') return undefined;
+      if (guid) {
+        const gName = fbxFileIdToNameByGuid.get(guid.toLowerCase())?.get(fileId);
+        if (gName) return gName;
+      }
+      return rbIdToName.get(fileId) ?? trIdToName.get(fileId) ?? goIdToName.get(fileId);
+    };
+
+    const readNumField = (blk: string, key: string): number | undefined => {
+      const m = blk.match(new RegExp(`${key}:\\s*([-+\\d.eE]+)`));
+      if (!m) return undefined;
+      const v = Number(m[1]);
+      return Number.isFinite(v) ? v : undefined;
+    };
+
+    const readSubLimit = (blk: string, parentKey: string, subKey = 'limit'): number | undefined => {
+      const m = blk.match(new RegExp(`${parentKey}:[\\s\\S]{0,140}?${subKey}:\\s*([-+\\d.eE]+)`));
+      if (!m) return undefined;
+      const v = Number(m[1]);
+      return Number.isFinite(v) ? v : undefined;
+    };
+
+    const readVec3Field = (blk: string, key: string): [number, number, number] | undefined => {
+      const m = blk.match(
+        new RegExp(
+          `${key}:\\s*\\{[^}]*x:\\s*([-+\\d.eE]+)[^}]*y:\\s*([-+\\d.eE]+)[^}]*z:\\s*([-+\\d.eE]+)`
+        )
+      );
+      if (!m) return undefined;
+      const x = Number(m[1]);
+      const y = Number(m[2]);
+      const z = Number(m[3]);
+      return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)
+        ? [x, y, z]
+        : undefined;
+    };
+
+    // Extract VRCPhysBone / DynamicBone parameters, Unity Physics Joints, and Unity Transform Constraints
+    if (collectVis || activeYamlSet.size === 0) {
+      const mbBlocks = text.split(/^--- !u!114 &/m);
+      for (let i = 1; i < mbBlocks.length; i++) {
+        const blk = mbBlocks[i];
+        if (!/(?:rootTransform|m_Root):/i.test(blk)) continue;
+        if (!/(?:spring|pull|stiffness|elasticity|immobile|damping|gravity)/i.test(blk)) continue;
+        if (/m_Enabled:\s*0\b/.test(blk)) continue;
+        const rootRefM = blk.match(
+          /(?:rootTransform|m_Root):\s*\{fileID:\s*(\d+)(?:,\s*guid:\s*([0-9a-fA-F]{32}))?[^}]*\}/
+        );
+        let tName: string | undefined;
+        if (rootRefM && rootRefM[1] !== '0') {
+          tName = resolveObjRef(rootRefM[1], rootRefM[2]);
+        } else {
+          const goRefM = blk.match(/m_GameObject:\s*\{fileID:\s*(\d+)\}/);
+          tName = goRefM ? goIdToName.get(goRefM[1]) : undefined;
+        }
+        if (!tName) continue;
+        physBoneNames.add(tName);
+
+        const limitType = readNumField(blk, 'limitType');
+        const maxAngleXDeg = readNumField(blk, 'maxAngleX');
+        const maxAngleZDeg = readNumField(blk, 'maxAngleZ');
+        const limitRotationDeg = readVec3Field(blk, 'limitRotation');
+        const pull = readNumField(blk, 'pull') ?? readNumField(blk, 'm_Elasticity');
+        const spring = readNumField(blk, 'spring') ?? readNumField(blk, 'm_Damping');
+        const stiffness = readNumField(blk, 'stiffness') ?? readNumField(blk, 'm_Stiffness');
+        const gravity = readNumField(blk, 'gravity');
+        const immobile = readNumField(blk, 'immobile') ?? readNumField(blk, 'm_Inert');
+        const radius = readNumField(blk, 'radius') ?? readNumField(blk, 'm_Radius');
+
+        const ignoreBones: string[] = [];
+        const ignoreSec = blk.match(/(?:ignoreTransforms|m_Exclusions):[\s\S]*?(?=\r?\n\s{2}[a-zA-Z_]|$)/);
+        if (ignoreSec) {
+          const igRefs = ignoreSec[0].matchAll(
+            /\{fileID:\s*(\d+)(?:,\s*guid:\s*([0-9a-fA-F]{32}))?[^}]*\}/g
+          );
+          for (const ir of igRefs) {
+            const igName = resolveObjRef(ir[1], ir[2]);
+            if (igName) ignoreBones.push(igName);
+          }
+        }
+
+        const pbKey = tName.toLowerCase();
+        if (!physBoneSpecByRoot.has(pbKey)) {
+          physBoneSpecByRoot.set(pbKey, {
+            rootBone: tName,
+            limitType,
+            maxAngleXDeg,
+            maxAngleZDeg,
+            limitRotationDeg,
+            pull,
+            spring,
+            stiffness,
+            gravity,
+            immobile,
+            radius,
+            ignoreBones: ignoreBones.length > 0 ? ignoreBones : undefined,
+          });
+        }
+      }
+
+      // CharacterJoint (!u!144), ConfigurableJoint (!u!153), HingeJoint (!u!59)
+      const parseJointBlocks = (
+        classId: string,
+        kind: UnityJointConstraintSpec['kind']
+      ) => {
+        const blocks = text.split(new RegExp(`^--- !u!${classId} &`, 'm'));
+        for (let i = 1; i < blocks.length; i++) {
+          const blk = blocks[i].split(/^--- !u!/m)[0];
+          if (/m_Enabled:\s*0\b/.test(blk)) continue;
+          const goRef = blk.match(/m_GameObject:\s*\{fileID:\s*(\d+)(?:,\s*guid:\s*([0-9a-fA-F]{32}))?/);
+          const targetBone = goRef ? resolveObjRef(goRef[1], goRef[2]) : undefined;
+          if (!targetBone) continue;
+          const cbRef = blk.match(/m_ConnectedBody:\s*\{fileID:\s*(\d+)(?:,\s*guid:\s*([0-9a-fA-F]{32}))?/);
+          const connectedBone = cbRef ? resolveObjRef(cbRef[1], cbRef[2]) : undefined;
+
+          if (kind === 'character') {
+            jointSpecs.push({
+              targetBone,
+              connectedBone,
+              kind,
+              twistMinDeg: readSubLimit(blk, 'm_LowTwistLimit'),
+              twistMaxDeg: readSubLimit(blk, 'm_HighTwistLimit'),
+              swing1Deg: readSubLimit(blk, 'm_Swing1Limit'),
+              swing2Deg: readSubLimit(blk, 'm_Swing2Limit'),
+            });
+          } else if (kind === 'configurable') {
+            const axM = readNumField(blk, 'm_AngularXMotion') ?? 2;
+            const ayM = readNumField(blk, 'm_AngularYMotion') ?? 2;
+            const azM = readNumField(blk, 'm_AngularZMotion') ?? 2;
+            jointSpecs.push({
+              targetBone,
+              connectedBone,
+              kind,
+              angularXFree: axM === 2,
+              angularYFree: ayM === 2,
+              angularZFree: azM === 2,
+              twistMinDeg: axM === 0 ? 0 : axM === 1 ? readSubLimit(blk, 'm_LowAngularXLimit') : undefined,
+              twistMaxDeg: axM === 0 ? 0 : axM === 1 ? readSubLimit(blk, 'm_HighAngularXLimit') : undefined,
+              swing1Deg: ayM === 0 ? 0 : ayM === 1 ? readSubLimit(blk, 'm_AngularYLimit') : undefined,
+              swing2Deg: azM === 0 ? 0 : azM === 1 ? readSubLimit(blk, 'm_AngularZLimit') : undefined,
+            });
+          } else {
+            const useLimits = (readNumField(blk, 'm_UseLimits') ?? 0) !== 0;
+            jointSpecs.push({
+              targetBone,
+              connectedBone,
+              kind,
+              angularXFree: !useLimits,
+              hingeMinDeg: useLimits ? readSubLimit(blk, 'm_Limits', 'min') : undefined,
+              hingeMaxDeg: useLimits ? readSubLimit(blk, 'm_Limits', 'max') : undefined,
+            });
+          }
+        }
+      };
+
+      parseJointBlocks('144', 'character');
+      parseJointBlocks('153', 'configurable');
+      parseJointBlocks('59', 'hinge');
+
+      // Unity Animation Rigging / Transform Constraints
+      const parseTransformConstraintBlocks = (
+        classId: string,
+        kind: UnityTransformConstraintSpec['kind']
+      ) => {
+        const blocks = text.split(new RegExp(`^--- !u!${classId} &`, 'm'));
+        for (let i = 1; i < blocks.length; i++) {
+          const blk = blocks[i].split(/^--- !u!/m)[0];
+          if (/m_Enabled:\s*0\b/.test(blk)) continue;
+          if (/m_IsCon?s?traintActive:\s*0\b/.test(blk)) continue;
+          const weight = readNumField(blk, 'm_Weight') ?? 1;
+          if (weight <= 0.001) continue;
+
+          const goRef = blk.match(/m_GameObject:\s*\{fileID:\s*(\d+)(?:,\s*guid:\s*([0-9a-fA-F]{32}))?/);
+          const targetBone = goRef ? resolveObjRef(goRef[1], goRef[2]) : undefined;
+          if (!targetBone) continue;
+
+          const sources: UnityTransformConstraintSource[] = [];
+          const srcSecM = blk.match(/m_Sources:([\s\S]*?)(?=\r?\n\s{2}[a-zA-Z_]|$)/);
+          if (srcSecM) {
+            const srcEntries = srcSecM[1].split(/-\s*sourceTransform:/);
+            for (let s = 1; s < srcEntries.length; s++) {
+              const ent = srcEntries[s];
+              const refM = ent.match(/\{fileID:\s*(\d+)(?:,\s*guid:\s*([0-9a-fA-F]{32}))?/);
+              if (!refM || refM[1] === '0') continue;
+              const srcBone = resolveObjRef(refM[1], refM[2]);
+              if (!srcBone) continue;
+              const sw = readNumField(ent, 'weight') ?? 1;
+              if (sw > 0.0001) {
+                sources.push({ sourceBone: srcBone, weight: sw });
+              }
+            }
+          }
+          if (sources.length === 0) continue;
+
+          const affectRotation: [boolean, boolean, boolean] | undefined =
+            kind === 'rotation' || kind === 'parent' || kind === 'aim' || kind === 'lookAt'
+              ? [
+                  (readNumField(blk, 'm_AffectRotationX') ?? 1) !== 0,
+                  (readNumField(blk, 'm_AffectRotationY') ?? 1) !== 0,
+                  (readNumField(blk, 'm_AffectRotationZ') ?? 1) !== 0,
+                ]
+              : undefined;
+          const affectTranslation: [boolean, boolean, boolean] | undefined =
+            kind === 'position' || kind === 'parent'
+              ? [
+                  (readNumField(blk, 'm_AffectTranslationX') ?? 1) !== 0,
+                  (readNumField(blk, 'm_AffectTranslationY') ?? 1) !== 0,
+                  (readNumField(blk, 'm_AffectTranslationZ') ?? 1) !== 0,
+                ]
+              : undefined;
+
+          transformSpecs.push({
+            targetBone,
+            kind,
+            weight: Math.max(0, Math.min(1, weight)),
+            sources,
+            affectRotation,
+            affectTranslation,
+            aimVector: readVec3Field(blk, 'm_AimVector'),
+            upVector: readVec3Field(blk, 'm_UpVector'),
+          });
+        }
+      };
+
+      parseTransformConstraintBlocks('1818360608', 'rotation');
+      parseTransformConstraintBlocks('1818360609', 'position');
+      parseTransformConstraintBlocks('1773428102', 'parent');
+      parseTransformConstraintBlocks('1183024399', 'aim');
+      parseTransformConstraintBlocks('1818360611', 'lookAt');
+      parseTransformConstraintBlocks('1818360610', 'scale');
+
+      // Extract Modular Avatar ObjectToggle / MenuItem definitions if present on prefabs
+      const maObjToggles = text.split(/^--- !u!114 &/m);
+      for (let i = 1; i < maObjToggles.length; i++) {
+        const blk = maObjToggles[i];
+        if (!/m_Objects:|PortableControl:|isDefault:|automaticValue:/i.test(blk)) continue;
+        if (/m_Enabled:\s*0\b/.test(blk)) continue;
         const goRefM = blk.match(/m_GameObject:\s*\{fileID:\s*(\d+)\}/);
         const goName = goRefM ? goIdToName.get(goRefM[1]) : undefined;
-        if (goName) physBoneNames.add(goName);
+        const ctrlNameM = blk.match(/PortableControl:[\s\S]{0,240}?\bName:\s*([^\r\n]+)/);
+        const maLabel = (ctrlNameM?.[1] || goName || '').trim().replace(/^['"]|['"]$/g, '');
+        if (!maLabel) continue;
+        const objSecM = blk.match(/m_Objects:([\s\S]*?)(?=\r?\n\s{2}[a-zA-Z_]|$)/);
+        if (!objSecM) continue;
+        const targets: VrcActionTarget[] = [];
+        const objEntries = objSecM[1].split(/-\s*Object:/);
+        for (let k = 1; k < objEntries.length; k++) {
+          const ent = objEntries[k];
+          const refM = ent.match(/\{fileID:\s*(\d+)(?:,\s*guid:\s*([0-9a-fA-F]{32}))?/);
+          if (!refM || refM[1] === '0') continue;
+          const tName = resolveObjRef(refM[1], refM[2]);
+          if (!tName) continue;
+          const actM = ent.match(/\bActive:\s*(\d+)/);
+          const isOn = actM ? actM[1] !== '0' : true;
+          targets.push({
+            type: 'mesh',
+            targetName: tName,
+            onValue: isOn ? 1 : 0,
+            offValue: isOn ? 0 : 1,
+          });
+        }
+        if (targets.length > 0) {
+          modularControls.push({
+            id: `ma:${modularControls.length}_${maLabel}`.replace(/\s+/g, '_'),
+            label: cleanLabel(maLabel) || maLabel,
+            folderHint: 'Modular Avatar',
+            category: classifyToggleCategory('mesh', maLabel, ''),
+            supportsSlider: false,
+            defaultValue: hiddenNames.has(targets[0].targetName) ? 0 : 1,
+            targets,
+          });
+        }
       }
     }
   }
+
+  const unityConstraints: UnityPackageConstraints | undefined =
+    jointSpecs.length > 0 || physBoneSpecByRoot.size > 0 || transformSpecs.length > 0
+      ? {
+          joints: jointSpecs.length > 0 ? jointSpecs : undefined,
+          physBones:
+            physBoneSpecByRoot.size > 0
+              ? Array.from(physBoneSpecByRoot.values())
+              : undefined,
+          transforms: transformSpecs.length > 0 ? transformSpecs : undefined,
+        }
+      : undefined;
 
   return {
     referencedModelGuids,
@@ -641,6 +1305,8 @@ function parseUnityPrefabs(
     hiddenNames,
     activeNames,
     physBoneNames,
+    modularControls,
+    unityConstraints,
   };
 }
 
@@ -654,8 +1320,8 @@ function parseUnityAnimTargets(animText: string): VrcActionTarget[] {
     const pathM = blk.match(/path:\s*([^\r\n]*)/);
     if (!attrM) continue;
 
-    const attr = attrM[1].trim();
-    const rawPath = (pathM ? pathM[1] : '').trim();
+    const attr = attrM[1].trim().replace(/^['"]|['"]$/g, '');
+    const rawPath = (pathM ? pathM[1] : '').trim().replace(/^['"]|['"]$/g, '');
     const leafName = getBaseName(rawPath);
 
     // Grab first keyframe value: `value: <num>` inside m_Curve
@@ -664,7 +1330,7 @@ function parseUnityAnimTargets(animText: string): VrcActionTarget[] {
     const val = parseFloat(valM[1]);
     if (!Number.isFinite(val)) continue;
 
-    if (attr === 'm_IsActive' && leafName) {
+    if ((attr === 'm_IsActive' || attr === 'm_Enabled') && leafName) {
       const isOn = val > 0.5 ? 1 : 0;
       targets.push({
         type: 'mesh',
@@ -705,7 +1371,7 @@ function parseUnityControllerBindings(
   };
 
   for (const text of controllerTexts) {
-    // 1) Map state fileID -> { name, motionGuid }
+    // 1) Map state fileID -> { motionGuid }
     const stateMotion = new Map<string, string>();
     const stateBlocks = text.split(/^--- !u!1102 &/m);
     for (let i = 1; i < stateBlocks.length; i++) {
@@ -731,17 +1397,37 @@ function parseUnityControllerBindings(
       );
       for (const cm of condMatches) {
         const mode = parseInt(cm[1], 10);
-        const paramName = cm[2].trim();
+        const paramName = cm[2].trim().replace(/^['"]|['"]$/g, '');
         const threshold = parseFloat(cm[3]);
-        // Only bind ON-activations (ConditionMode 1=If/True, 3=Greater, 6=Equals >= 0.5)
-        if (
-          paramName &&
-          (mode === 1 || mode === 3 || (mode === 6 && threshold >= 0.5))
-        ) {
-          const targets = getAnimTargets(animGuid);
-          if (targets.length > 0 && !paramMap.has(paramName)) {
+        if (!paramName) continue;
+
+        const targets = getAnimTargets(animGuid);
+        if (targets.length === 0) continue;
+
+        if (mode === 6) {
+          // Int/Float Equals: key by exact value (`Param==2`) so multi-outfit/hair preset menus keep distinct targets!
+          const valKey = `${paramName}==${Math.round(threshold)}`;
+          if (!paramMap.has(valKey)) {
+            paramMap.set(valKey, targets);
+          }
+          if (threshold >= 0.5 && !paramMap.has(paramName)) {
             paramMap.set(paramName, targets);
           }
+        } else if (mode === 1 || mode === 3) {
+          // If/True or Greater
+          if (!paramMap.has(paramName)) {
+            paramMap.set(paramName, targets);
+          }
+        } else if (mode === 2 && !paramMap.has(paramName)) {
+          // IfNot (False) fallback: invert targets for items that start ON and turn OFF when triggered
+          paramMap.set(
+            paramName,
+            targets.map((t) => ({
+              ...t,
+              onValue: t.offValue,
+              offValue: t.onValue,
+            }))
+          );
         }
       }
     }
@@ -752,7 +1438,7 @@ function parseUnityControllerBindings(
       const blk = btBlocks[i];
       const bpM = blk.match(/m_BlendParameter:\s*([^\r\n]+)/);
       if (!bpM) continue;
-      const paramName = bpM[1].trim();
+      const paramName = bpM[1].trim().replace(/^['"]|['"]$/g, '');
       if (!paramName || paramMap.has(paramName)) continue;
       const childGuids = Array.from(
         blk.matchAll(/m_Motion:\s*\{[^}]*guid:\s*([0-9a-fA-F]{32})/g)
@@ -778,7 +1464,7 @@ function parseVrcExpressionDefaults(
     const paramBlocks = entry.text.split(/\r?\n\s*-\s*name:\s*/);
     for (let i = 1; i < paramBlocks.length; i++) {
       const blk = paramBlocks[i];
-      const pName = blk.split(/\r?\n/)[0].trim();
+      const pName = blk.split(/\r?\n/)[0].trim().replace(/^['"]|['"]$/g, '');
       const defM = blk.match(/\bdefaultValue:\s*([\d.eE+-]+)/);
       if (pName && defM) {
         const v = parseFloat(defM[1]);
@@ -799,7 +1485,10 @@ function parseVrcExpressionsMenus(
   const paramDefaults = parseVrcExpressionDefaults(assetTextsByGuid);
   const menuAssets = new Map<string, string>();
   for (const [guid, entry] of assetTextsByGuid.entries()) {
-    if (/\bcontrols:\s*\r?\n/m.test(entry.text) && /subMenu:|parameter:/i.test(entry.text)) {
+    if (
+      /\bcontrols:\s*\r?\n/m.test(entry.text) &&
+      (/(?:\btype:\s*\d+|subMenu:|parameter:)/i.test(entry.text))
+    ) {
       menuAssets.set(guid, entry.text);
     }
   }
@@ -810,7 +1499,7 @@ function parseVrcExpressionsMenus(
   const seenKeys = new Set<string>();
 
   const walkMenu = (guid: string, folderHint: string, depth: number) => {
-    if (depth > 5 || visitedMenus.has(guid)) return;
+    if (depth > 6 || visitedMenus.has(guid)) return;
     visitedMenus.add(guid);
     const yaml = menuAssets.get(guid);
     if (!yaml) return;
@@ -822,42 +1511,53 @@ function parseVrcExpressionsMenus(
 
     for (let i = 1; i < items.length; i++) {
       const blk = items[i];
-      const label = blk.split(/\r?\n/)[0].trim();
+      const label = blk.split(/\r?\n/)[0].trim().replace(/^['"]|['"]$/g, '');
       if (!label) continue;
 
       const typeM = blk.match(/\btype:\s*(\d+)/);
       const ctrlType = typeM ? parseInt(typeM[1], 10) : 102;
+      const valM = blk.match(/\bvalue:\s*([\d.eE+-]+)/);
+      const ctrlVal = valM ? parseFloat(valM[1]) : 1;
       const subMenuM = blk.match(/subMenu:\s*\{[^}]*guid:\s*([0-9a-fA-F]{32})/);
       const paramM = blk.match(/parameter:\s*[\r\n]+\s*name:\s*([^\r\n]+)/);
       const subParamM = blk.match(/subParameters:\s*[\r\n]+[\s\S]{0,120}?\bname:\s*([^\r\n]+)/);
-      const paramName = (subParamM?.[1] || paramM?.[1] || '').trim();
+      const paramName = (subParamM?.[1] || paramM?.[1] || '').trim().replace(/^['"]|['"]$/g, '');
 
       const isSubMenu = ctrlType === 3 || ctrlType === 103 || (Boolean(subMenuM) && !paramName);
       if (isSubMenu && subMenuM) {
-        walkMenu(subMenuM[1].toLowerCase(), label, depth + 1);
+        const nextFolder = folderHint ? `${folderHint} / ${label}` : label;
+        walkMenu(subMenuM[1].toLowerCase(), nextFolder, depth + 1);
         continue;
       }
 
       // Support Toggle(2/102), Button(1/101), RadialPuppet(5/201), TwoAxis/FourAxisPuppet(4/104/105)
       if (!paramName && ctrlType !== 2 && ctrlType !== 102) continue;
-      const targets = paramName ? paramToActions.get(paramName) ?? [] : [];
+      const valKey = paramName ? `${paramName}==${Math.round(ctrlVal)}` : '';
+      const targets =
+        (valKey ? paramToActions.get(valKey) : undefined) ??
+        (paramName ? paramToActions.get(paramName) : undefined) ??
+        [];
       const supportsSlider =
         ctrlType === 4 ||
         ctrlType === 5 ||
         ctrlType === 104 ||
         ctrlType === 105 ||
         ctrlType === 201;
-      const key = `${folderHint}::${label}::${paramName}`;
+      const key = `${folderHint}::${label}::${paramName}::${Math.round(ctrlVal)}`;
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
 
       const category = classifyToggleCategory(
         supportsSlider ? 'blendshape' : 'mesh',
-        `${folderHint} ${label} ${paramName}`
+        `${label} ${paramName}`,
+        folderHint
       );
       if (category === 'visemes') continue;
 
       const paramDefault = paramName ? paramDefaults.get(paramName) ?? 0 : 0;
+      const initMatchVal = Number.isFinite(ctrlVal) && ctrlVal > 1.5
+        ? (Math.round(paramDefault) === Math.round(ctrlVal) ? 1 : 0)
+        : paramDefault;
 
       results.push({
         id: `vrc:${results.length}_${paramName || label}`.replace(/\s+/g, '_'),
@@ -865,7 +1565,7 @@ function parseVrcExpressionsMenus(
         folderHint,
         category,
         supportsSlider,
-        defaultValue: paramDefault,
+        defaultValue: initMatchVal,
         targets: targets.length > 0
           ? targets
           : [
@@ -931,7 +1631,8 @@ async function extractMergedUnityPackage(
   }
 
   const matEntries: string[] = [];
-  const prefabTexts: string[] = [];
+  const prefabAssets: UnityYamlAsset[] = [];
+  const sceneAssets: UnityYamlAsset[] = [];
   const controllerTexts: string[] = [];
   const animByGuid = new Map<string, string>();
   const assetTextsByGuid = new Map<string, { pathname: string; text: string }>();
@@ -1012,7 +1713,17 @@ async function extractMergedUnityPackage(
     } else if (ext === 'mat') {
       matEntries.push(decoder.decode(item.asset));
     } else if (ext === 'prefab') {
-      prefabTexts.push(decoder.decode(item.asset));
+      prefabAssets.push({
+        guid,
+        pathname: item.pathname,
+        text: decoder.decode(item.asset),
+      });
+    } else if (ext === 'unity') {
+      sceneAssets.push({
+        guid,
+        pathname: item.pathname,
+        text: decoder.decode(item.asset),
+      });
     } else if (ext === 'controller') {
       controllerTexts.push(decoder.decode(item.asset));
     } else if (ext === 'anim') {
@@ -1072,19 +1783,29 @@ async function extractMergedUnityPackage(
   onProgress?.('Reading VRChat menu & prefab setup...', 82);
   await yieldToMain();
 
-  // 3) Extract Unity Prefab defaults + VRChat Expressions Menu controls
-  const prefabInfo = parseUnityPrefabs(prefabTexts, fbxFileIdToNameByGuid);
-  const paramToActions = parseUnityControllerBindings(controllerTexts, animByGuid);
-  const vrcControls = parseVrcExpressionsMenus(
-    assetTextsByGuid,
-    prefabInfo.rootMenuGuid,
-    paramToActions
+  // 3) Extract Unity Prefab/Scene defaults + VRChat Expressions Menu controls
+  const prefabInfo = parseUnityPrefabs(
+    prefabAssets,
+    sceneAssets,
+    fbxFileIdToNameByGuid,
+    packageFilename
   );
+  const paramToActions = parseUnityControllerBindings(controllerTexts, animByGuid);
+  const vrcControls = [
+    ...parseVrcExpressionsMenus(
+      assetTextsByGuid,
+      prefabInfo.rootMenuGuid,
+      paramToActions
+    ),
+    ...prefabInfo.modularControls,
+  ];
 
-  // 4) Filter & prioritize modelAssets (avoid Quest/backup/collider/animation-only/unreferenced alternate outfit FBXs!)
+  // 4) Filter utility-only FBXs & prioritize primary model while keeping ALL real character/outfit/hair models merged
   const isNonBodyUtilityFbx = (m: { pathname: string; name: string; bytes: Uint8Array }) =>
-    /(?:collider|hitbox|gogoloco|sps_|dps_)/i.test(m.pathname) ||
-    /(?:probe|dummy|\bpose\b|\banim(?:ation)?s?\b|_quest\b|\bandroid\b|\blod\d\b|\bbackup\b|_old\b)/i.test(
+    /(?:^|\/)(?:collider|hitbox|gogoloco|sps_|dps_|quest|android|mobile|animations?|anims?|poses?|gestures?|backup|old|legacy|opt(?:imized)?|archive|unused|deprecated|wip|armature_?only|stage|room|floor|pedestal|mirror)(?:\/|$|[._-])/i.test(
+      m.pathname
+    ) ||
+    /(?:probe|dummy|gizmo|\bpose\b|\banim(?:ation)?s?\b|_quest\b|\bandroid\b|\blod\d+\b|\bbackup\b|_old\b|_opt(?:i|imized)?\b|_decimate\b|_poor\b|\bunused\b|_copy\b|_dup\b)/i.test(
       m.name
     ) ||
     (m.bytes.byteLength < 2_000 && modelAssets.length > 1);
@@ -1092,72 +1813,58 @@ async function extractMergedUnityPackage(
   let filteredModels = modelAssets.filter((m) => !isNonBodyUtilityFbx(m));
   if (filteredModels.length === 0) filteredModels = modelAssets;
 
-  if (prefabInfo.referencedModelGuids.size > 0) {
-    const prefabSet = new Set(prefabInfo.referencedModelGuids);
-    const hasReferenced = filteredModels.some((m) => prefabSet.has(m.guid));
-    if (hasReferenced) {
-      if (prefabInfo.hasAvatarDescriptor) {
-        // True AvatarDescriptor prefabs list every active part (e.g. Body + Head); keep needed unreferenced Head/Hair too, drop stray duplicate outfits
-        const refHasHead = filteredModels.some(
-          (m) =>
-            prefabSet.has(m.guid) &&
-            /(?:head|face|full|avatar|character)/i.test(m.pathname)
-        );
-        const prioritized = filteredModels.filter(
-          (m) =>
-            prefabSet.has(m.guid) ||
-            (!refHasHead && /(?:^|[._/\s-])(?:head|face|hair)(?:[._/\s-]|$)/i.test(m.pathname))
-        );
-        if (prioritized.length > 0) {
-          filteredModels = prioritized;
-        }
-      } else if (filteredModels.length > 4) {
-        const prioritized = filteredModels.filter(
-          (m) =>
-            prefabSet.has(m.guid) ||
-            /(?:body|head|face|hair|outfit|cloth|dress|shirt|skirt|hoodie|sweater)/i.test(
-              m.pathname
-            )
-        );
-        if (prioritized.length > 0) {
-          filteredModels = prioritized;
-        }
+  // Deduplicate only literal byte-for-byte duplicate FBX files packed in multiple folders
+  const uniqueModels: typeof filteredModels = [];
+  for (const m of filteredModels) {
+    const isExactByteClone = uniqueModels.some((u) => {
+      if (u.format !== m.format || u.bytes.byteLength !== m.bytes.byteLength) return false;
+      const len = m.bytes.byteLength;
+      if (len === 0) return true;
+      const step = Math.max(1, Math.floor(len / 64));
+      for (let k = 0; k < len; k += step) {
+        if (u.bytes[k] !== m.bytes[k]) return false;
       }
+      return u.bytes[len - 1] === m.bytes[len - 1];
+    });
+    if (!isExactByteClone) {
+      uniqueModels.push(m);
     }
   }
+  filteredModels = uniqueModels;
 
-  const isAddonAsset = (p: string) =>
-    /(?:outfit|cloth|dress|shirt|skirt|hoodie|sweater|jacket|pant|short|shoe|boot|sock|hair|wig|acc|hat|ear|tail|wing|bra|lingerie|bikini|underwear)/i.test(
-      p
-    ) ||
-    (/(?:^|[._/\s-])(?:head|face|eyes?)(?:[._/\s-]|$)/i.test(p) &&
-      !/(?:body|base|avatar|character|full)/i.test(p));
-  const isBaseBodyAsset = (p: string) =>
-    /(?:body|base|avatar|character|main|full)/i.test(p) && !isAddonAsset(p);
-
+  const pkgStem = normalizeMatKey(stripExt(packageFilename));
   filteredModels.sort((a, b) => {
     if (a.format === 'vrm' && b.format !== 'vrm') return -1;
     if (b.format === 'vrm' && a.format !== 'vrm') return 1;
     const aPrefab = prefabInfo.referencedModelGuids.has(a.guid) ? 1 : 0;
     const bPrefab = prefabInfo.referencedModelGuids.has(b.guid) ? 1 : 0;
+    const aNorm = normalizeMatKey(a.name);
+    const bNorm = normalizeMatKey(b.name);
+    const aStemBoost = pkgStem && (aNorm === pkgStem || aNorm.includes(pkgStem)) ? 4 : 0;
+    const bStemBoost = pkgStem && (bNorm === pkgStem || bNorm.includes(pkgStem)) ? 4 : 0;
     const aScore =
-      aPrefab * 3 +
-      (isBaseBodyAsset(a.pathname) ? 2 : 0) -
-      (isAddonAsset(a.pathname) ? 1 : 0);
+      aPrefab * 25 +
+      aStemBoost +
+      (isBaseBodyAssetPath(a.name) ? 10 : isBaseBodyAssetPath(a.pathname) ? 5 : 0) -
+      (isAddonAssetPath(a.name) ? 8 : isAddonAssetPath(a.pathname) ? 3 : 0);
     const bScore =
-      bPrefab * 3 +
-      (isBaseBodyAsset(b.pathname) ? 2 : 0) -
-      (isAddonAsset(b.pathname) ? 1 : 0);
+      bPrefab * 25 +
+      bStemBoost +
+      (isBaseBodyAssetPath(b.name) ? 10 : isBaseBodyAssetPath(b.pathname) ? 5 : 0) -
+      (isAddonAssetPath(b.name) ? 8 : isAddonAssetPath(b.pathname) ? 3 : 0);
     if (aScore !== bScore) return bScore - aScore;
     return b.bytes.byteLength - a.bytes.byteLength;
   });
 
+  // Always keep ALL non-utility models in the package so multi-model & outfit/hair packages merge completely
   const primary = filteredModels[0];
-  const extraModels: ExtraSubModel[] = filteredModels.slice(1).map((m) => ({
-    name: m.name,
-    format: m.format,
-    data: m.bytes.slice().buffer,
-  }));
+  const extraModels: ExtraSubModel[] = filteredModels
+    .slice(1)
+    .map((m) => ({
+      name: m.name,
+      format: m.format,
+      data: m.bytes.slice().buffer,
+    }));
 
   return {
     id: `upkg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -1181,6 +1888,7 @@ async function extractMergedUnityPackage(
       prefabInfo.physBoneNames.size > 0
         ? Array.from(prefabInfo.physBoneNames)
         : undefined,
+    unityConstraints: prefabInfo.unityConstraints,
     addedAt: Date.now(),
   };
 }
@@ -1199,6 +1907,7 @@ export interface LoadedAvatarAsset {
   meshesById: Map<string, THREE.Object3D[]>;
   blendshapesById: Map<string, BlendshapeBinding[]>;
   physBoneNames?: string[];
+  unityConstraints?: UnityPackageConstraints;
   textures: THREE.Texture[];
   cleanupUrls: string[];
 }
@@ -1218,7 +1927,8 @@ function cleanLabel(rawName: string): string {
 
 function classifyToggleCategory(
   kind: ModelToggleKind,
-  rawName: string
+  rawName: string,
+  folderHint = ''
 ): ToggleCategory {
   if (
     kind === 'blendshape' &&
@@ -1226,37 +1936,57 @@ function classifyToggleCategory(
   ) {
     return 'visemes';
   }
-  if (
-    /\bnsfw\b|lingerie|underwear|bra\b|_bra\b|pantie|panties|thong|gstring|g_string|bikini|pastie|nipple|boob|breast|oppai|cleavage|crotch|groin|nude|naked|bare\b|topless|bottomless|undress|strip|uncensor|censor|lewd|erotic|adult|mature|intimate|bondage|harness|latex|fishnet|garter|sheer|ahegao|heart_?eye|drool|saliva|dps|sps|tpa|penetrator|orifice|toy|vib|plug/i.test(
-      rawName
-    )
-  ) {
+
+  const combined = `${folderHint} ${rawName}`;
+  const NSFW_RE =
+    /(?:\bnsfw\b|\br-?18\b|lingerie|underwear|\bbra\b|_bra\b|pantie|panties|thong|gstring|g_string|bikini|pastie|nipple|areola|boob|breast|oppai|cleavage|crotch|groin|pussy|vagina|penis|cock|nude|naked|\bbare\b|topless|bottomless|undress|strip|uncensor|censor|lewd|erotic|adult|mature|intimate|bondage|harness|latex|fishnet|garter|sheer|ahegao|heart_?eye|drool|saliva|\bdps\b|\bsps\b|\btpa\b|penetrator|orifice|toy|vib|plug|dildo|下着|ブラ|パンティ|ランジェリー|水着|全?裸|半脱ぎ|乳首|おっぱい|エロ)/i;
+  if (NSFW_RE.test(combined)) {
     return 'nsfw';
   }
+
+  // Respect explicit VRChat Menu folder structure first!
+  if (folderHint) {
+    if (/(?:expression|emote|face|facial|mood|eye|mouth|表情|顔|目|口)/i.test(folderHint)) {
+      return 'expressions';
+    }
+    if (/(?:outfit|clothes?|costume|wear|wardrobe|dress|closets?|attire|uniform|shoes?|footwear|衣装|服|着替え|靴)/i.test(folderHint)) {
+      return 'outfits';
+    }
+    if (/(?:hair|hairstyle|bangs|wig|headwear|kami|髪|ヘア)/i.test(folderHint)) {
+      return 'hair';
+    }
+    if (/(?:acc(?:essories|essory)?|props?|item|jewelry|wings?|tails?|小物|アクセ)/i.test(folderHint)) {
+      return 'accessories';
+    }
+    if (/(?:body|shape|chest|bust|height|proportion|color|hue|体|体型|胸)/i.test(folderHint)) {
+      return 'body';
+    }
+  }
+
   if (
     kind === 'expression' ||
-    /blink|wink|smile|happy|sad|angry|sorrow|fun|surprised|shock|blush|shy|cry|tear|pout|smug|tongue|blep|fang|pupil|eye|brow|mouth|cheek|fcl_|mth_|eyelid|iris|vrc\.blink/i.test(
+    /(?:blink|wink|smile|happy|sad|angry|sorrow|fun|surprised|shock|blush|shy|cry|tear|pout|smug|tongue|blep|fang|pupil|eye|brow|mouth|cheek|fcl_|mth_|eyelid|iris|vrc\.blink|jito|emote|expression|表情|笑顔|怒り|悲しみ|驚き|照れ|赤面|ウィンク|ジト目|泣き|舌|瞳|ハイライト|眉|まばたき)/i.test(
       rawName
     )
   ) {
     return 'expressions';
   }
   if (
-    /shirt|top|blouse|sweater|hoodie|jacket|coat|skirt|pants|shorts|jeans|dress|kimono|uniform|swim|socks|stocking|tights|shoe|boot|heel|sandal|glove|sleeve|belt|apron|corset|vest|outfit|costume|cloth|garment|cardigan|tie|scarf|ribbon|cape|cuff|lace|bodysuit|blazer|leotard|collar/i.test(
+    /(?:shirt|\btop\b|\btops\b|blouse|sweater|hoodie|jacket|coat|skirt|pants|shorts|jeans|dress|kimono|yukata|hakama|uniform|swim|socks|kneesocks|thighhigh|stocking|tights|shoe|boot|heel|sandal|slipper|glove|sleeve|belt|apron|corset|vest|outfit|costume|cloth|garment|cardigan|necktie|\btie\b|scarf|cape|cloak|cuff|lace|bodysuit|blazer|leotard|collar|camisole|parka|overcoat|legwarmer|衣装|服|制服|ワンピ|スカート|ズボン|靴|ブーツ|ソックス|ニーソ|タイツ|手袋|コート|ジャケット|パーカー|シャツ|エプロン|着物|浴衣)/i.test(
       rawName
     )
   ) {
     return 'outfits';
   }
   if (
-    /hair|bang|ponytail|twin|ahoge|braid|bun|hat|cap|beret|beanie|glasses|goggles|mask|ear|horn|halo|headband|hairpin|bow|crown|tiara|wig/i.test(
+    /(?:hair|bang|ponytail|twin|ahoge|braid|\bbun\b|hat|\bcap\b|beret|beanie|helmet|headband|hairpin|headset|headphone|crown|tiara|halo|wig|maegami|ushiro|yoko|kami|kemono_?ear|cat_?ear|fox_?ear|bunny_?ear|rabbit_?ear|wolf_?ear|horn|髪|ヘア|ツインテ|ポニテ|前髪|後髪|アホ毛|ウィッグ|帽子|カチューシャ|ケモ耳|耳|角)/i.test(
       rawName
     )
   ) {
     return 'hair';
   }
   if (
-    /wing|tail|choker|necklace|ring|bracelet|anklet|earring|piercing|bag|backpack|purse|plush|prop|sword|katana|wand|staff|gun|phone|umbrella|fan|bell|feather|accessory|acc_/i.test(
+    /(?:wing|tail|choker|necklace|\bring\b|bracelet|anklet|earring|piercing|glasses|goggles|sunglasses|mask|monocle|bag|backpack|purse|plush|prop|sword|katana|wand|staff|gun|phone|umbrella|fan|bell|feather|ribbon|\bbow\b|accessory|acc_|尻尾|しっぽ|羽|翼|眼鏡|メガネ|サングラス|マスク|ネックレス|チョーカー|指輪|バッグ|鞄|剣|武器|小物|アクセ|リボン)/i.test(
       rawName
     )
   ) {
@@ -1555,9 +2285,65 @@ async function decodeTextureFromAux(
   });
 }
 
+function isUtilityMeshName(name: string): boolean {
+  return /^(collider|bounds|raycast|gizmo|armature|__proxy|shadowplane)/i.test(
+    name.trim()
+  );
+}
+
+function isHierarchyVisible(obj: THREE.Object3D, stopAt?: THREE.Object3D): boolean {
+  let cur: THREE.Object3D | null = obj;
+  while (cur) {
+    if (!cur.visible) return false;
+    if (cur === stopAt) break;
+    cur = cur.parent;
+  }
+  return true;
+}
+
+function computeCharacterMeshBox(
+  root: THREE.Object3D,
+  visibleOnly: boolean
+): THREE.Box3 {
+  root.updateMatrixWorld(true);
+  const out = new THREE.Box3();
+  const tmpBox = new THREE.Box3();
+  const addMeshes = (requireVisible: boolean) => {
+    root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh)) return;
+      if (isUtilityMeshName(obj.name || '')) return;
+      if (requireVisible && !isHierarchyVisible(obj, root)) return;
+      const geom = obj.geometry;
+      if (!geom?.attributes?.position || geom.attributes.position.count === 0) return;
+      if (obj instanceof THREE.SkinnedMesh) {
+        obj.skeleton?.update();
+        obj.computeBoundingBox();
+        if (obj.boundingBox) {
+          tmpBox.copy(obj.boundingBox).applyMatrix4(obj.matrixWorld);
+          out.union(tmpBox);
+          return;
+        }
+      }
+      if (!geom.boundingBox) geom.computeBoundingBox();
+      if (geom.boundingBox) {
+        tmpBox.copy(geom.boundingBox).applyMatrix4(obj.matrixWorld);
+        out.union(tmpBox);
+      }
+    });
+  };
+  addMeshes(visibleOnly);
+  if (out.isEmpty() && visibleOnly) {
+    addMeshes(false);
+  }
+  if (out.isEmpty()) {
+    out.setFromObject(root);
+  }
+  return out;
+}
+
 function normalizePrimaryFbxScale(fbxGroup: THREE.Group): void {
   fbxGroup.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(fbxGroup);
+  const box = computeCharacterMeshBox(fbxGroup, false);
   const size = box.getSize(new THREE.Vector3());
   if (!isFinite(size.y) || size.y <= 0.001) return;
   if (size.y > 40 && size.y < 300) {
@@ -1569,24 +2355,67 @@ function normalizePrimaryFbxScale(fbxGroup: THREE.Group): void {
   fbxGroup.updateMatrixWorld(true);
 }
 
-function scoreHumanoidSkeleton(root: THREE.Group, vrm: VRM | null): number {
-  if (vrm) return 1000;
-  let score = 0;
+function scoreHumanoidSkeleton(
+  root: THREE.Group,
+  vrm: VRM | null,
+  partName = '',
+  isPreferredBase = false
+): number {
+  let meshCount = 0;
+  let vertCount = 0;
+  let hasBodyMeshName = false;
+  root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh) {
+      const vc = obj.geometry?.attributes?.position?.count ?? 0;
+      if (vc > 0) {
+        meshCount++;
+        vertCount += vc;
+        if (
+          /^(?:body|base(?:_?body)?|female_?body|male_?body|avatar_?body|torso|skin)(?:[._\s-]*(?:\d+|mesh|geo))?$/i.test(
+            obj.name || ''
+          )
+        ) {
+          hasBodyMeshName = true;
+        }
+      }
+    }
+  });
+
+  // Never allow meshless animation/armature helper FBXs to become the primary avatar
+  if (meshCount === 0 || vertCount === 0) return -1;
+  if (vrm) return 100_000;
+
+  let totalBones = 0;
   const seen = new Set<string>();
   root.traverse((obj) => {
     if ((obj as THREE.Bone).isBone || obj.type === 'Bone') {
       const k = normalizeBoneKey(obj.name);
       if (
-        /^(?:hips|spine|chest|upperchest|neck|head|leftupperarm|rightupperarm|leftlowerarm|rightlowerarm|leftupperleg|rightupperleg|leftlowerleg|rightlowerleg)$/.test(
+        /^(?:hips|spine|chest|upperchest|neck|head|leftupperarm|rightupperarm|leftarm|rightarm|leftlowerarm|rightlowerarm|leftupperleg|rightupperleg|leftlowerleg|rightlowerleg|leftleg|rightleg)$/.test(
           k
         )
       ) {
         seen.add(k);
       }
-      score += 0.01;
+      totalBones++;
     }
   });
-  return seen.size * 10 + score;
+
+  root.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(root);
+  const size = box.getSize(new THREE.Vector3());
+  const isFullBodyHeight =
+    isFinite(size.y) &&
+    ((size.y >= 0.9 && size.y <= 2.4) || (size.y >= 90 && size.y <= 240));
+
+  let score = seen.size * 100;
+  if (hasBodyMeshName || isBaseBodyAssetPath(partName)) score += 120;
+  if (isAddonAssetPath(partName) && !isBaseBodyAssetPath(partName)) score -= 80;
+  if (isFullBodyHeight) score += 40;
+  if (isPreferredBase) score += seen.size >= 8 ? 65 : 20;
+  // Tiny tie-breaker only so extra dress/hair bones never outrank the core Body skeleton
+  score += Math.min(2, totalBones * 0.001);
+  return score;
 }
 
 async function parseSingleSubModel(
@@ -1666,6 +2495,13 @@ function normalizeBoneKey(name: string): string {
   return key;
 }
 
+const CANONICAL_HUMANOID_KEY_RE =
+  /^(?:hips|spine|chest|upperchest|neck|head|leftshoulder|rightshoulder|leftupperarm|rightupperarm|leftarm|rightarm|leftlowerarm|rightlowerarm|lefthand|righthand|leftupperleg|rightupperleg|leftlowerleg|rightlowerleg|leftleg|rightleg|leftfoot|rightfoot|lefttoes|righttoes|lefteye|righteye|jaw|(?:left|right)(?:thumb|index|middle|ring|pinky|little).*)$/;
+
+function isCanonicalHumanoidBoneKey(normKey: string): boolean {
+  return CANONICAL_HUMANOID_KEY_RE.test(normKey);
+}
+
 function buildBoneLookup(root: THREE.Group): Map<string, THREE.Bone> {
   const map = new Map<string, THREE.Bone>();
   root.traverse((obj) => {
@@ -1681,24 +2517,44 @@ function buildBoneLookup(root: THREE.Group): Map<string, THREE.Bone> {
   return map;
 }
 
+const BONE_ALIAS_FALLBACKS: Record<string, string> = {
+  leftarm: 'leftupperarm',
+  rightarm: 'rightupperarm',
+  leftupperarm: 'leftarm',
+  rightupperarm: 'rightarm',
+  leftleg: 'leftlowerleg',
+  rightleg: 'rightlowerleg',
+  leftlowerleg: 'leftleg',
+  rightlowerleg: 'rightleg',
+};
+
 function findPrimaryBone(
   primaryBones: Map<string, THREE.Bone>,
   name: string
 ): THREE.Bone | undefined {
-  return (
+  const norm = normalizeBoneKey(name);
+  const direct =
     primaryBones.get(name) ??
     primaryBones.get(name.toLowerCase()) ??
-    primaryBones.get(normalizeBoneKey(name))
-  );
+    (norm ? primaryBones.get(norm) : undefined);
+  if (direct) return direct;
+  const alias = norm ? BONE_ALIAS_FALLBACKS[norm] : undefined;
+  return alias ? primaryBones.get(alias) : undefined;
 }
 
 function findLandmarkBone(
   root: THREE.Group,
-  pattern: RegExp
+  pattern: RegExp,
+  exclude?: RegExp
 ): THREE.Bone | null {
   let found: THREE.Bone | null = null;
   root.traverse((obj) => {
-    if (!found && (obj as THREE.Bone).isBone && pattern.test(obj.name)) {
+    if (
+      !found &&
+      (obj as THREE.Bone).isBone &&
+      pattern.test(obj.name) &&
+      (!exclude || !exclude.test(obj.name))
+    ) {
       found = obj as THREE.Bone;
     }
   });
@@ -1709,30 +2565,58 @@ function computeSkeletonBasis(
   pairs: { prim: THREE.Bone; extra: THREE.Bone }[],
   side: 'prim' | 'extra'
 ): THREE.Matrix4 | null {
-  const findPair = (re: RegExp) =>
-    pairs.find((p) => re.test(normalizeBoneKey(p.prim.name)))?.[side] ?? null;
-  const hips = findPair(/hips/);
-  const top = findPair(/^(?:head|neck|upperchest|chest|spine)$/);
-  const left =
-    findPair(/left(?:upperarm|shoulder)/) ??
-    findPair(/leftupperleg/);
-  const right =
-    findPair(/right(?:upperarm|shoulder)/) ??
-    findPair(/rightupperleg/);
+  const findPairPos = (re: RegExp): THREE.Vector3 | null => {
+    const hit = pairs.find((p) => re.test(normalizeBoneKey(p.prim.name)))?.[side];
+    return hit ? hit.getWorldPosition(new THREE.Vector3()) : null;
+  };
+  const avgPositions = (a: THREE.Vector3 | null, b: THREE.Vector3 | null) =>
+    a && b ? a.clone().add(b).multiplyScalar(0.5) : null;
 
-  if (!hips || !top || !left || !right) return null;
+  const pHips = findPairPos(/^hips$/);
+  const pNeck = findPairPos(/^neck$/);
+  const pHead = findPairPos(/^head$/);
+  const pChest = findPairPos(/^(?:upperchest|chest|spine)$/);
+  const pLeftArm = findPairPos(/^left(?:upperarm|arm|shoulder)$/);
+  const pRightArm = findPairPos(/^right(?:upperarm|arm|shoulder)$/);
+  const pLeftLeg = findPairPos(/^leftupperleg$/);
+  const pRightLeg = findPairPos(/^rightupperleg$/);
+  const pLeftFoot = findPairPos(/^left(?:foot|lowerleg|leg)$/);
+  const pRightFoot = findPairPos(/^right(?:foot|lowerleg|leg)$/);
+  const pLeftEye = findPairPos(/^lefteye$/);
+  const pRightEye = findPairPos(/^righteye$/);
 
-  const pHips = new THREE.Vector3();
-  const pTop = new THREE.Vector3();
-  const pLeft = new THREE.Vector3();
-  const pRight = new THREE.Vector3();
-  hips.getWorldPosition(pHips);
-  top.getWorldPosition(pTop);
-  left.getWorldPosition(pLeft);
-  right.getWorldPosition(pRight);
+  let pBottom =
+    pHips ??
+    avgPositions(pLeftLeg, pRightLeg) ??
+    avgPositions(pLeftFoot, pRightFoot) ??
+    pNeck;
+  let pTop =
+    pHead ??
+    pNeck ??
+    pChest ??
+    avgPositions(pLeftEye, pRightEye) ??
+    pHips ??
+    avgPositions(pLeftLeg, pRightLeg);
+
+  let pLeft = pLeftArm ?? pLeftLeg ?? pLeftFoot ?? pLeftEye;
+  let pRight = pRightArm ?? pRightLeg ?? pRightFoot ?? pRightEye;
+
+  // Handle Head-only (Neck + Head + Eyes) or Leg/Shoes-only rigs cleanly
+  if (pBottom && pTop && pBottom.distanceToSquared(pTop) < 1e-4) {
+    const eyeMid = avgPositions(pLeftEye, pRightEye);
+    if (eyeMid && pNeck) {
+      pBottom = pNeck;
+      pTop = eyeMid;
+    } else if (pNeck && pHead) {
+      pBottom = pNeck;
+      pTop = pHead;
+    }
+  }
+
+  if (!pBottom || !pTop || !pLeft || !pRight) return null;
 
   const xAxis = pRight.clone().sub(pLeft);
-  const yAxis = pTop.clone().sub(pHips);
+  const yAxis = pTop.clone().sub(pBottom);
   if (xAxis.lengthSq() < 1e-4 || yAxis.lengthSq() < 1e-4) return null;
   xAxis.normalize();
   yAxis.normalize();
@@ -1754,60 +2638,367 @@ function isDescendantOf(node: THREE.Object3D, ancestor: THREE.Object3D): boolean
   return false;
 }
 
+function safeAttach(parent: THREE.Object3D, child: THREE.Object3D): void {
+  if (!parent || !child || parent === child || isDescendantOf(parent, child)) {
+    return;
+  }
+  parent.attach(child);
+}
+
+function safeInvertMatrix(src: THREE.Matrix4, out = new THREE.Matrix4()): THREE.Matrix4 | null {
+  if (Math.abs(src.determinant()) <= 1e-12) return null;
+  out.copy(src).invert();
+  const te = out.elements;
+  for (let i = 0; i < 16; i++) {
+    if (!Number.isFinite(te[i])) return null;
+  }
+  return out;
+}
+
+function disposeUnusedObject3D(root: THREE.Object3D): void {
+  root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh) {
+      obj.geometry?.dispose();
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      mats.forEach((m) => m?.dispose());
+    }
+  });
+}
+
+function isBodyAnatomicalMeshName(name: string): boolean {
+  return /(?:^|[._\s-])(?:body|base(?:_?body)?|female_?body|male_?body|avatar_?body|mannequin|dummy_?body|nude_?body|nsfw_?body|skin|torso|素体|体)(?:[._\s-]*(?:\d+|mesh|geo|main|v\d+))?$/i.test(
+    name.trim()
+  );
+}
+
+function isHeadFaceAnatomicalMeshName(name: string): boolean {
+  return /(?:^|[._\s-])(?:head|face|eyes?|eyeball(?:s)?|eyelash(?:es)?|eyebrow(?:s)?|teeth|tongue|gums|cornea|tear(?:line)?|highlight|顔)(?:[._\s-]*(?:\d+|mesh|geo|main|v\d+))?$/i.test(
+    name.trim()
+  );
+}
+
+function isGeneralAnatomicalBaseName(name: string): boolean {
+  return (
+    isBodyAnatomicalMeshName(name) ||
+    isHeadFaceAnatomicalMeshName(name) ||
+    /(?:^|[._\s-])(?:hands?|arms?|legs?|feet|foot|toes?|fingers?|nails?|fingernails?|toenails?|ears?|lips?|nose|nipple(?:s)?|areola)(?:[._\s-]*(?:\d+|mesh|geo))?$/i.test(
+      name.trim()
+    )
+  );
+}
+
+function isUnderwearLayerName(name: string): boolean {
+  return /(?:underwear|lingerie|\bbra\b|_bra\b|pantie|panties|panty|thong|g_?string|briefs|bikini|pastie|censor|下着|ブラ|パンティ|水着)/i.test(
+    name.trim()
+  );
+}
+
+function isWearableOutfitRegionMeshName(name: string): boolean {
+  const n = name.trim();
+  if (isGeneralAnatomicalBaseName(n) || isUtilityMeshName(n) || isUnderwearLayerName(n)) return false;
+  if (/hair|bang|wig|ponytail|twin|eyebrow|lash|eye|ear|tail|wing|horn|hat|glass|shoe|boot|sock|stocking|glove|necklace|choker|ring|bracelet|collar|ribbon|bow/i.test(n)) {
+    return false;
+  }
+  return /outfit|suit|jumpsuit|bodysuit|romper|dress|onepiece|costume|uniform|cloth|clothes|fuku|sailor|maid|bunny|kimono|yukata|swimsuit|mizugi|leotard|corset|shirt|tshirt|tee|top|blouse|hoodie|sweater|pullover|skirt|pant|pants|trouser|short|shorts|jeans|legging|overall|overalls|robe|armor|apparel|garment|wear|jersey|tracksuit|pajama|nightwear|cosplay|服|衣装|ドレス|ワンピ|スカート/i.test(
+    n
+  );
+}
+
+function isOuterwearLayerName(name: string): boolean {
+  return /jacket|coat|cardigan|cape|cloak|apron|vest|shawl|blazer|overcoat|haori|poncho|parka|trench/i.test(
+    name
+  );
+}
+
+type OverlapConflictRole = 'none' | 'garment' | 'outerwear' | 'underwear' | 'hair';
+
+function classifyMeshOverlapRole(
+  name: string,
+  size: THREE.Vector3,
+  center: THREE.Vector3,
+  charBox: THREE.Box3,
+  charH: number
+): OverlapConflictRole {
+  const n = name.trim();
+  if (isUtilityMeshName(n) || isGeneralAnatomicalBaseName(n)) return 'none';
+  if (/shoe|boot|heel|sandal|slipper|sock|stocking|thighhigh|tights|glove|sleeve_only|ring|bracelet|necklace|choker|collar|earring|glass|glasses|hat|cap|headband|ribbon|bow|wing|tail|horn|ear/i.test(n)) {
+    return 'none';
+  }
+  if (/hair|wig|twintail|ponytail|かみ|髪/i.test(n) && !/ahoge|pin|clip|tie|ribbon/i.test(n)) {
+    return size.y > charH * 0.14 ? 'hair' : 'none';
+  }
+  if (isOuterwearLayerName(n)) return 'outerwear';
+  if (isUnderwearLayerName(n)) return 'underwear';
+  if (isWearableOutfitRegionMeshName(n)) return 'garment';
+  // Heuristic for arbitrarily named outfit meshes (e.g. "Model2_Mesh_01") spanning torso/pelvis region
+  if (
+    size.y > charH * 0.24 &&
+    center.y > charBox.min.y + charH * 0.20 &&
+    center.y < charBox.min.y + charH * 0.85
+  ) {
+    return 'garment';
+  }
+  return 'none';
+}
+
+function computeMeshWorldBox(
+  obj: THREE.Mesh | THREE.SkinnedMesh,
+  outBox: THREE.Box3
+): boolean {
+  const geom = obj.geometry;
+  if (!geom?.attributes?.position || geom.attributes.position.count === 0) return false;
+  if (obj instanceof THREE.SkinnedMesh) {
+    obj.skeleton?.update();
+    obj.computeBoundingBox();
+    if (obj.boundingBox) {
+      outBox.copy(obj.boundingBox).applyMatrix4(obj.matrixWorld);
+      return isFinite(outBox.min.y + outBox.max.y);
+    }
+  }
+  if (!geom.boundingBox) geom.computeBoundingBox();
+  if (geom.boundingBox) {
+    outBox.copy(geom.boundingBox).applyMatrix4(obj.matrixWorld);
+    return isFinite(outBox.min.y + outBox.max.y);
+  }
+  return false;
+}
+
+function getOutfitStemKey(name: string): string {
+  return normalizeMatKey(
+    name
+      .replace(/(?:top|bottom|upper|lower|skirt|shirt|blouse|pants|shorts|sleeve|sleeves|front|back|part\d*|mesh\d*|geo\d*|_[a-z]|\d+)$/gi, '')
+      .trim()
+  );
+}
+
+function resolveOverlappingMergedLayers(
+  root: THREE.Group,
+  activeSet: Set<string>,
+  hiddenSet: Set<string>,
+  vrcDefaultOffSet: Set<string>
+): void {
+  root.updateMatrixWorld(true);
+  const charBox = computeCharacterMeshBox(root, false);
+  const charH = Math.max(0.5, charBox.getSize(new THREE.Vector3()).y || 1.58);
+  const tmpBox = new THREE.Box3();
+  const tmpCenter = new THREE.Vector3();
+  const tmpSize = new THREE.Vector3();
+
+  type Candidate = {
+    obj: THREE.Mesh | THREE.SkinnedMesh;
+    name: string;
+    nk: string;
+    stem: string;
+    sourceTag: string;
+    role: Exclude<OverlapConflictRole, 'none'>;
+    box: THREE.Box3;
+    score: number;
+    order: number;
+  };
+
+  const candidates: Candidate[] = [];
+  let idx = 0;
+
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh)) return;
+    if (!isHierarchyVisible(obj, root)) return;
+    if (!computeMeshWorldBox(obj, tmpBox)) return;
+
+    tmpBox.getCenter(tmpCenter);
+    tmpBox.getSize(tmpSize);
+    const name = obj.name || '';
+    const role = classifyMeshOverlapRole(name, tmpSize, tmpCenter, charBox, charH);
+    if (role === 'none') return;
+
+    const nk = normalizeMatKey(name);
+    const isPrimarySource = obj.userData.__mergeSourceIdx === undefined || obj.userData.__mergeSourceIdx === 0;
+    const sourceTag = isPrimarySource
+      ? 'primary'
+      : String(obj.userData.__mergeSourceName ?? obj.userData.__mergeSourceIdx ?? 'extra');
+
+    // Score determines which overlapping layer stays ON TOP by default:
+    // Active prefab node (and not hidden / VRC-off) > Primary model > Wearables > Extra models
+    let score = 0;
+    if (activeSet.has(nk) && !hiddenSet.has(nk) && !vrcDefaultOffSet.has(nk)) score += 200;
+    if (isPrimarySource) score += 100;
+    if (isWearableOutfitRegionMeshName(name)) score += 20;
+    // Slight preference for fuller coverage when two unnamed/equal items compete
+    score += Math.min(10, (tmpSize.y / charH) * 10);
+
+    candidates.push({
+      obj,
+      name,
+      nk,
+      stem: getOutfitStemKey(name),
+      sourceTag,
+      role,
+      box: tmpBox.clone(),
+      score,
+      order: idx++,
+    });
+  });
+
+  if (candidates.length < 2) return;
+
+  candidates.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return a.order - b.order;
+  });
+
+  const acceptedByRole: Record<Exclude<OverlapConflictRole, 'none'>, Candidate[]> = {
+    garment: [],
+    outerwear: [],
+    underwear: [],
+    hair: [],
+  };
+
+  for (const cand of candidates) {
+    const pool = acceptedByRole[cand.role];
+    let conflicts = false;
+
+    for (const acc of pool) {
+      // Hair conflicts only across distinct merged models so multi-mesh bangs+back hair in one model stay together
+      if (cand.role === 'hair' && cand.sourceTag === acc.sourceTag) {
+        continue;
+      }
+      // Parts of the same outfit naming set in the same model (e.g. "Maid_Top" + "Maid_Skirt") rarely clip; skip minor adjacency
+      const sameSourceAndStem =
+        cand.sourceTag === acc.sourceTag &&
+        cand.stem.length >= 3 &&
+        cand.stem === acc.stem;
+      if (sameSourceAndStem && cand.nk !== acc.nk) {
+        continue;
+      }
+
+      const ov = computeBoxOverlapRatio(cand.box, acc.box);
+      const yThresh = cand.role === 'hair' ? 0.58 : 0.52;
+      const xzThresh = cand.role === 'hair' ? 0.58 : 0.48;
+      if (ov.yOverlap > yThresh && ov.xzOverlap > xzThresh) {
+        conflicts = true;
+        break;
+      }
+    }
+
+    if (conflicts) {
+      cand.obj.visible = false;
+      cand.obj.userData.__overlapHidden = true;
+    } else {
+      pool.push(cand);
+    }
+  }
+}
+
+function computeBoxOverlapRatio(a: THREE.Box3, b: THREE.Box3): { iou: number; yOverlap: number; xzOverlap: number } {
+  const ixMin = Math.max(a.min.x, b.min.x);
+  const iyMin = Math.max(a.min.y, b.min.y);
+  const izMin = Math.max(a.min.z, b.min.z);
+  const ixMax = Math.min(a.max.x, b.max.x);
+  const iyMax = Math.min(a.max.y, b.max.y);
+  const izMax = Math.min(a.max.z, b.max.z);
+  if (ixMax <= ixMin || iyMax <= iyMin || izMax <= izMin) {
+    return { iou: 0, yOverlap: 0, xzOverlap: 0 };
+  }
+  const ix = ixMax - ixMin;
+  const iy = iyMax - iyMin;
+  const iz = izMax - izMin;
+  const interVol = ix * iy * iz;
+  const volA = Math.max(1e-6, (a.max.x - a.min.x) * (a.max.y - a.min.y) * (a.max.z - a.min.z));
+  const volB = Math.max(1e-6, (b.max.x - b.min.x) * (b.max.y - b.min.y) * (b.max.z - b.min.z));
+  const minVol = Math.min(volA, volB);
+  const minY = Math.max(1e-4, Math.min(a.max.y - a.min.y, b.max.y - b.min.y));
+  const minXZ = Math.max(
+    1e-5,
+    Math.min(
+      (a.max.x - a.min.x) * (a.max.z - a.min.z),
+      (b.max.x - b.min.x) * (b.max.z - b.min.z)
+    )
+  );
+  return {
+    iou: interVol / minVol,
+    yOverlap: iy / minY,
+    xzOverlap: (ix * iz) / minXZ,
+  };
+}
+
 function attachExtraModelToPrimary(
   primaryRoot: THREE.Group,
   extraRoot: THREE.Group,
-  extraName: string
+  extraName: string,
+  basePrimaryBones?: Map<string, THREE.Bone>
 ): void {
   primaryRoot.updateMatrixWorld(true);
   extraRoot.updateMatrixWorld(true);
   const oldExtraWorldMat = extraRoot.matrixWorld.clone();
 
+  const primaryMeshes: {
+    normName: string;
+    vertCount: number;
+    box: THREE.Box3;
+    center: THREE.Vector3;
+    size: THREE.Vector3;
+    name: string;
+  }[] = [];
   const primaryMeshNames = new Set<string>();
   const primaryMeshVertCounts = new Map<string, number>();
+  const primTmpBox = new THREE.Box3();
+  let primaryHasBodyRegionMesh = false;
+  let primaryHasHeadRegionMesh = false;
+  const primaryCharBox = computeCharacterMeshBox(primaryRoot, false);
+  const primaryCharH = Math.max(0.5, primaryCharBox.getSize(new THREE.Vector3()).y || 1.58);
+
   primaryRoot.traverse((obj) => {
     if (obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh) {
-      if (obj.name) {
-        const nk = normalizeMatKey(obj.name);
+      if (isUtilityMeshName(obj.name || '')) return;
+      const vc = obj.geometry?.attributes?.position?.count ?? 0;
+      const nk = obj.name ? normalizeMatKey(obj.name) : '';
+      if (nk) {
         primaryMeshNames.add(nk);
-        const vc = obj.geometry?.attributes?.position?.count ?? 0;
         if (vc > 0) primaryMeshVertCounts.set(nk, vc);
       }
-    }
-  });
-
-  // Check if extraRoot is a duplicate full avatar body rather than an outfit/head add-on
-  let extraMeshCount = 0;
-  let duplicateMeshCount = 0;
-  extraRoot.traverse((obj) => {
-    if (obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh) {
-      extraMeshCount++;
-      const nk = obj.name ? normalizeMatKey(obj.name) : '';
-      const vc = obj.geometry?.attributes?.position?.count ?? 0;
-      const primVc = nk ? primaryMeshVertCounts.get(nk) : undefined;
-      if (primVc !== undefined && vc > 0 && Math.abs(primVc - vc) <= 4) {
-        duplicateMeshCount++;
+      if (vc > 0 && computeMeshWorldBox(obj, primTmpBox)) {
+        const center = primTmpBox.getCenter(new THREE.Vector3());
+        const size = primTmpBox.getSize(new THREE.Vector3());
+        primaryMeshes.push({
+          normName: nk,
+          name: obj.name || '',
+          vertCount: vc,
+          box: primTmpBox.clone(),
+          center,
+          size,
+        });
+        if (isBodyAnatomicalMeshName(obj.name || '') || (size.y > primaryCharH * 0.55 && !isWearableOutfitRegionMeshName(obj.name || ''))) {
+          primaryHasBodyRegionMesh = true;
+        }
+        if (isHeadFaceAnatomicalMeshName(obj.name || '')) {
+          primaryHasHeadRegionMesh = true;
+        }
       }
     }
   });
-  const isDuplicateAvatarVariant =
-    extraMeshCount >= 2 && duplicateMeshCount / extraMeshCount >= 0.55;
 
-  const primaryBones = buildBoneLookup(primaryRoot);
+  const primaryBones = basePrimaryBones ?? buildBoneLookup(primaryRoot);
   const primaryHips =
     findLandmarkBone(primaryRoot, /hips|pelvis/i) ?? primaryRoot;
   const primaryHead =
     findLandmarkBone(primaryRoot, /^(mixamorig:)?head$/i) ?? primaryHips;
 
-  const matchedPairs: { prim: THREE.Bone; extra: THREE.Bone }[] = [];
+  const rawMatchedPairs: { prim: THREE.Bone; extra: THREE.Bone }[] = [];
   extraRoot.traverse((obj) => {
     if ((obj as THREE.Bone).isBone) {
       const prim = findPrimaryBone(primaryBones, obj.name);
       if (prim) {
-        matchedPairs.push({ prim, extra: obj as THREE.Bone });
+        rawMatchedPairs.push({ prim, extra: obj as THREE.Bone });
       }
     }
   });
+
+  // Keep canonical humanoid bones guaranteed, plus secondary physbones initially
+  let matchedPairs = rawMatchedPairs.filter((p) =>
+    isCanonicalHumanoidBoneKey(normalizeBoneKey(p.prim.name))
+  );
+  if (matchedPairs.length === 0) {
+    matchedPairs = rawMatchedPairs;
+  }
 
   // Detect whether extraRoot is a head/hair/face add-on so we anchor onto Head when appropriate
   let hasHeadLikeMesh = false;
@@ -1827,6 +3018,16 @@ function attachExtraModelToPrimary(
 
   // 1) Align extraRoot scale, character-basis orientation & anchor position 1:1
   if (matchedPairs.length >= 2) {
+    // Prioritize canonical landmarks so finger/hair bone floods don't push torso/head landmarks past sample limit
+    const spanSample = [
+      ...matchedPairs.filter((p) =>
+        isCanonicalHumanoidBoneKey(normalizeBoneKey(p.prim.name))
+      ),
+      ...matchedPairs.filter(
+        (p) => !isCanonicalHumanoidBoneKey(normalizeBoneKey(p.prim.name))
+      ),
+    ].slice(0, 48);
+
     let bestSpanPrim = 0;
     let bestSpanExtra = 0;
     const pA = new THREE.Vector3();
@@ -1834,13 +3035,12 @@ function attachExtraModelToPrimary(
     const eA = new THREE.Vector3();
     const eB = new THREE.Vector3();
 
-    const sampleCount = Math.min(matchedPairs.length, 48);
-    for (let i = 0; i < sampleCount; i++) {
-      for (let j = i + 1; j < sampleCount; j++) {
-        matchedPairs[i].prim.getWorldPosition(pA);
-        matchedPairs[j].prim.getWorldPosition(pB);
-        matchedPairs[i].extra.getWorldPosition(eA);
-        matchedPairs[j].extra.getWorldPosition(eB);
+    for (let i = 0; i < spanSample.length; i++) {
+      for (let j = i + 1; j < spanSample.length; j++) {
+        spanSample[i].prim.getWorldPosition(pA);
+        spanSample[j].prim.getWorldPosition(pB);
+        spanSample[i].extra.getWorldPosition(eA);
+        spanSample[j].extra.getWorldPosition(eB);
         const dp = pA.distanceTo(pB);
         const de = eA.distanceTo(eB);
         if (de > 0.005 && dp > bestSpanPrim) {
@@ -1852,8 +3052,8 @@ function attachExtraModelToPrimary(
 
     if (bestSpanExtra > 0.005 && bestSpanPrim > 0.01) {
       const ratio = bestSpanPrim / bestSpanExtra;
-      // Only rescale for clear unit mismatch (cm vs m) or a substantial torso/limb span
-      if (Math.abs(ratio - 1) > 0.01 && (ratio > 5 || ratio < 0.2 || bestSpanPrim > 0.25)) {
+      // Only rescale for clear unit mismatch (cm vs m) or a substantial torso/head/limb span
+      if (Math.abs(ratio - 1) > 0.015 && (ratio > 5 || ratio < 0.2 || bestSpanPrim > 0.06)) {
         extraRoot.scale.multiplyScalar(ratio);
         extraRoot.updateMatrixWorld(true);
       }
@@ -1881,7 +3081,9 @@ function attachExtraModelToPrimary(
       rotAnchor.prim.getWorldQuaternion(primQ);
       rotAnchor.extra.getWorldQuaternion(extraQ);
       const rotDelta = primQ.clone().multiply(extraQ.clone().invert());
-      if (2 * Math.acos(Math.min(1, Math.abs(rotDelta.w))) > 0.08) {
+      const angle = 2 * Math.acos(Math.min(1, Math.abs(rotDelta.w)));
+      // For two-bone small chains (e.g. Neck + Head), align rotation cleanly
+      if (angle > 0.08 && (matchedPairs.length <= 2 || angle < 1.8)) {
         extraRoot.quaternion.premultiply(rotDelta);
         extraRoot.updateMatrixWorld(true);
       }
@@ -1901,17 +3103,30 @@ function attachExtraModelToPrimary(
     extraRoot.position.add(primP.sub(extraP));
     extraRoot.updateMatrixWorld(true);
   } else if (matchedPairs.length === 1) {
-    // Single-bone add-on (e.g. Hair.fbx / Head.fbx sharing only Head bone): normalize cm->m without double-scaling meter add-ons!
+    // Single-bone add-on (e.g. Hair.fbx / Head.fbx / Glasses sharing only Head bone): normalize cm->m reliably
+    const anchor = matchedPairs[0];
     const extraBox = new THREE.Box3().setFromObject(extraRoot);
     const extraSize = extraBox.getSize(new THREE.Vector3());
-    if (isFinite(extraSize.y) && extraSize.y > 4) {
+    const extraCenter = extraBox.getCenter(new THREE.Vector3());
+    const extraBoneWorld = anchor.extra.getWorldPosition(new THREE.Vector3());
+    if (
+      (isFinite(extraSize.y) && extraSize.y > 2.5) ||
+      extraCenter.length() > 3 ||
+      extraBoneWorld.length() > 3
+    ) {
       extraRoot.scale.multiplyScalar(0.01);
       extraRoot.updateMatrixWorld(true);
-    } else if (isFinite(extraSize.y) && extraSize.y > 0 && extraSize.y < 0.03) {
+    } else if (
+      isFinite(extraSize.y) &&
+      extraSize.y > 0 &&
+      extraSize.y < 0.015 &&
+      extraCenter.length() < 0.05
+    ) {
       extraRoot.scale.multiplyScalar(100);
       extraRoot.updateMatrixWorld(true);
     }
-    const anchor = matchedPairs[0];
+
+    // Compare directional axis if possible, otherwise orient via bone forward/world rotation
     const primQ = new THREE.Quaternion();
     const extraQ = new THREE.Quaternion();
     anchor.prim.getWorldQuaternion(primQ);
@@ -1928,44 +3143,89 @@ function attachExtraModelToPrimary(
     extraRoot.position.add(primP.sub(extraP));
     extraRoot.updateMatrixWorld(true);
   } else {
+    // Rigid prop/hair/hat with zero matched bones
     const extraBox = new THREE.Box3().setFromObject(extraRoot);
     const extraSize = extraBox.getSize(new THREE.Vector3());
-    if (isFinite(extraSize.y) && extraSize.y > 4) {
+    const extraCenter = extraBox.getCenter(new THREE.Vector3());
+    if (
+      (isFinite(extraSize.y) && extraSize.y > 2.5) ||
+      extraCenter.length() > 3
+    ) {
       extraRoot.scale.multiplyScalar(0.01);
+      extraRoot.updateMatrixWorld(true);
+    }
+    const scaledBox = new THREE.Box3().setFromObject(extraRoot);
+    const scaledCenter = scaledBox.getCenter(new THREE.Vector3());
+    const headPos = primaryHead.getWorldPosition(new THREE.Vector3());
+    // If rigid prop was exported centered around origin (0,0,0) instead of at avatar head height, anchor onto Head/Hips
+    if (scaledCenter.length() < 0.35 && scaledBox.max.y < 0.55 && headPos.y > 0.8) {
+      const targetAnchor = isHeadAddon
+        ? primaryHead
+        : primaryHips;
+      const anchorPos = targetAnchor.getWorldPosition(new THREE.Vector3());
+      extraRoot.position.add(anchorPos.sub(scaledCenter));
       extraRoot.updateMatrixWorld(true);
     }
   }
 
+  // Filter matched secondary non-humanoid bones: only keep shared secondary bones that actually align near primary's position
+  const activeMatchedExtraToPrim = new Map<THREE.Bone, THREE.Bone>();
+  const pCheck = new THREE.Vector3();
+  const eCheck = new THREE.Vector3();
+  for (const p of rawMatchedPairs) {
+    const isCanon = isCanonicalHumanoidBoneKey(normalizeBoneKey(p.prim.name));
+    if (isCanon) {
+      if (!activeMatchedExtraToPrim.has(p.extra)) {
+        activeMatchedExtraToPrim.set(p.extra, p.prim);
+      }
+    } else {
+      p.prim.getWorldPosition(pCheck);
+      p.extra.getWorldPosition(eCheck);
+      if (pCheck.distanceTo(eCheck) < 0.25 && !activeMatchedExtraToPrim.has(p.extra)) {
+        activeMatchedExtraToPrim.set(p.extra, p.prim);
+      }
+    }
+  }
+
   // Keep every extra SkinnedMesh bindMatrix & boneInverses exact after extraRoot alignment
-  const deltaAlignMat = extraRoot.matrixWorld
-    .clone()
-    .multiply(oldExtraWorldMat.clone().invert());
-  const invDeltaAlignMat = deltaAlignMat.clone().invert();
+  const invOldExtra = safeInvertMatrix(oldExtraWorldMat);
+  const deltaAlignMat = invOldExtra
+    ? extraRoot.matrixWorld.clone().multiply(invOldExtra)
+    : new THREE.Matrix4();
+  const invDeltaAlignMat = safeInvertMatrix(deltaAlignMat) ?? new THREE.Matrix4();
   const adjustedSkels = new Set<THREE.Skeleton>();
   extraRoot.traverse((obj) => {
     if (obj instanceof THREE.SkinnedMesh) {
       obj.bindMatrix.premultiply(deltaAlignMat);
-      obj.bindMatrixInverse.copy(obj.bindMatrix).invert();
+      const invBind = safeInvertMatrix(obj.bindMatrix);
+      if (invBind) {
+        obj.bindMatrixInverse.copy(invBind);
+      }
       if (obj.skeleton && !adjustedSkels.has(obj.skeleton)) {
         adjustedSkels.add(obj.skeleton);
         obj.skeleton.boneInverses.forEach((inv) => {
-          inv.multiply(invDeltaAlignMat);
+          if (inv) inv.multiply(invDeltaAlignMat);
         });
       }
     }
   });
 
-  // 2) Match limb rest-pose angles (e.g. T-pose outfit -> A-pose avatar) and bake if needed!
+  // 2) Match limb/torso rest-pose angles (e.g. T-pose outfit -> A-pose avatar) and bake if needed!
   let poseBaked = false;
   const poseSegments: [RegExp, RegExp][] = [
-    [/^leftupperarm$/, /^leftlowerarm$/],
-    [/^rightupperarm$/, /^rightlowerarm$/],
+    [/^hips$/, /^spine$/],
+    [/^spine$/, /^chest$/],
+    [/^chest$/, /^upperchest$/],
+    [/^leftshoulder$/, /^(?:leftupperarm|leftarm)$/],
+    [/^rightshoulder$/, /^(?:rightupperarm|rightarm)$/],
+    [/^(?:leftupperarm|leftarm)$/, /^leftlowerarm$/],
+    [/^(?:rightupperarm|rightarm)$/, /^rightlowerarm$/],
     [/^leftlowerarm$/, /^lefthand$/],
     [/^rightlowerarm$/, /^righthand$/],
-    [/^leftupperleg$/, /^leftlowerleg$/],
-    [/^rightupperleg$/, /^rightlowerleg$/],
-    [/^leftlowerleg$/, /^leftfoot$/],
-    [/^rightlowerleg$/, /^rightfoot$/],
+    [/^leftupperleg$/, /^(?:leftlowerleg|leftleg)$/],
+    [/^rightupperleg$/, /^(?:rightlowerleg|rightleg)$/],
+    [/^(?:leftlowerleg|leftleg)$/, /^leftfoot$/],
+    [/^(?:rightlowerleg|rightleg)$/, /^rightfoot$/],
   ];
   const p1 = new THREE.Vector3();
   const p2 = new THREE.Vector3();
@@ -1997,7 +3257,8 @@ function attachExtraModelToPrimary(
     dPrim.normalize();
     dExtra.normalize();
 
-    if (dPrim.angleTo(dExtra) > 0.08) {
+    const segAngle = dPrim.angleTo(dExtra);
+    if (segAngle > 0.08 && segAngle < 1.45) {
       segDelta.setFromUnitVectors(dExtra, dPrim);
       segStart.extra.getWorldQuaternion(newWorldQ);
       newWorldQ.premultiply(segDelta);
@@ -2013,28 +3274,92 @@ function attachExtraModelToPrimary(
     }
   }
 
+  // 1b) NOW that extraRoot is scaled & aligned 1:1 with primaryRoot in meters, strip only true duplicate body/skin clones while keeping all unique parts!
+  extraRoot.updateMatrixWorld(true);
+  let extraSignificantMeshes = 0;
+  let duplicateMeshCount = 0;
+  const tmpExtraBox = new THREE.Box3();
+  const tmpExtraCenter = new THREE.Vector3();
+  const tmpExtraSize = new THREE.Vector3();
+  const duplicateMeshSet = new Set<THREE.Object3D>();
+
+  extraRoot.traverse((obj) => {
+    if (obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh) {
+      if (isUtilityMeshName(obj.name || '')) return;
+      const vc = obj.geometry?.attributes?.position?.count ?? 0;
+      if (vc < 12) return;
+      extraSignificantMeshes++;
+
+      const mName = obj.name || '';
+      const nk = normalizeMatKey(mName);
+      const primVc = nk ? primaryMeshVertCounts.get(nk) : undefined;
+      const hasBounds = computeMeshWorldBox(obj, tmpExtraBox);
+      if (hasBounds) {
+        tmpExtraBox.getCenter(tmpExtraCenter);
+        tmpExtraBox.getSize(tmpExtraSize);
+      }
+
+      const isVertCountNameDup =
+        primVc !== undefined &&
+        Math.abs(primVc - vc) <= Math.max(8, Math.round(vc * 0.015));
+
+      const isSpatialVertDup =
+        hasBounds &&
+        primaryMeshes.some(
+          (pm) =>
+            Math.abs(pm.vertCount - vc) <= Math.max(8, Math.round(vc * 0.015)) &&
+            pm.center.distanceTo(tmpExtraCenter) < 0.24 &&
+            Math.abs(pm.size.y - tmpExtraSize.y) <= Math.max(0.08, pm.size.y * 0.25)
+        );
+
+      const similarVertCount =
+        primVc !== undefined &&
+        Math.abs(primVc - vc) / Math.max(primVc, vc, 1) < 0.35;
+
+      const isDuplicateAnatomical =
+        isGeneralAnatomicalBaseName(mName) &&
+        ((primaryMeshNames.has(nk) &&
+          (similarVertCount ||
+            isBodyAnatomicalMeshName(mName) ||
+            isHeadFaceAnatomicalMeshName(mName))) ||
+          (primaryHasBodyRegionMesh && isBodyAnatomicalMeshName(mName)) ||
+          (primaryHasHeadRegionMesh && isHeadFaceAnatomicalMeshName(mName)));
+
+      // Catch large body-mesh clones renamed arbitrarily (e.g. "Character_Mesh_01") with high 3D volume overlap
+      const isRenamedBodyVolumeDup =
+        hasBounds &&
+        !isWearableOutfitRegionMeshName(mName) &&
+        !isAddonAssetPath(mName) &&
+        tmpExtraSize.y > primaryCharH * 0.55 &&
+        primaryHasBodyRegionMesh &&
+        primaryMeshes.some((pm) => {
+          if (pm.size.y < primaryCharH * 0.5) return false;
+          const ov = computeBoxOverlapRatio(pm.box, tmpExtraBox);
+          return ov.iou >= 0.62 && Math.abs(pm.vertCount - vc) / Math.max(pm.vertCount, vc, 1) < 0.45;
+        });
+
+      if (isVertCountNameDup || isSpatialVertDup || isDuplicateAnatomical || isRenamedBodyVolumeDup) {
+        duplicateMeshCount++;
+        duplicateMeshSet.add(obj);
+      }
+    }
+  });
+
+  // Keep every non-duplicate mesh from extraRoot! Only discard extraRoot if 100% of its significant meshes are duplicates.
+  if (extraSignificantMeshes >= 1 && duplicateMeshCount >= extraSignificantMeshes) {
+    disposeUnusedObject3D(extraRoot);
+    return;
+  }
+
   const skinnedMeshes: THREE.SkinnedMesh[] = [];
   const rigidMeshes: { mesh: THREE.Mesh; targetParent: THREE.Object3D }[] = [];
 
   extraRoot.traverse((obj) => {
     if (obj instanceof THREE.SkinnedMesh || obj instanceof THREE.Mesh) {
-      const nk = obj.name ? normalizeMatKey(obj.name) : '';
-      const vc = obj.geometry?.attributes?.position?.count ?? 0;
-      const primVc = nk ? primaryMeshVertCounts.get(nk) : undefined;
-      const isExactDuplicateMesh =
-        primVc !== undefined && vc > 0 && Math.abs(primVc - vc) <= 4;
-
-      // Skip exact duplicate base meshes or duplicate anatomical meshes from alternate body variants
-      const isAnatomicalBase =
-        /^(?:body|base(?:_?body)?|female_?body|male_?body|avatar_?body|face|head|hands?|arms?|legs?|feet|foot|toes?|fingers?|nails?|fingernails?|toenails?|ears?|lips?|nose|skin|torso|eyes?|eyeball(?:s)?|teeth|tongue|gums|eyelash(?:es)?|eyebrow(?:s)?|nipple(?:s)?|areola|cornea|tear(?:line)?)(?:[._\s-]*(?:\d+|mesh|geo))?$/i.test(
-          obj.name || ''
-        );
-      const isDuplicateBodyName =
-        isAnatomicalBase &&
-        primaryMeshNames.has(nk) &&
-        (isDuplicateAvatarVariant ||
-          /^(?:body|base(?:_?body)?|torso|face|head|eyeball(?:s)?|eyes?)$/i.test(nk));
-      if (isExactDuplicateMesh || isDuplicateBodyName) {
+      if (duplicateMeshSet.has(obj)) {
+        obj.geometry?.dispose();
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        mats.forEach((m) => m?.dispose());
         return;
       }
 
@@ -2050,7 +3375,7 @@ function attachExtraModelToPrimary(
         let cur: THREE.Object3D | null = obj.parent;
         while (cur && cur !== extraRoot) {
           if ((cur as THREE.Bone).isBone) {
-            const matched = findPrimaryBone(primaryBones, cur.name);
+            const matched = activeMatchedExtraToPrim.get(cur as THREE.Bone);
             targetParent = matched ?? cur;
             break;
           }
@@ -2061,23 +3386,132 @@ function attachExtraModelToPrimary(
     }
   });
 
-  // If outfit rest pose was adjusted to fit primary avatar, bake skinned vertices using DetachedBindMode so bindMatrix stays exact!
+  // If outfit rest pose was adjusted to fit primary avatar, bake vertices directly into sm local space (AttachedBindMode) without losing custom normals!
   if (poseBaked) {
-    const vPos = new THREE.Vector3();
+    const tmpSkinMat = new THREE.Matrix4();
     for (const sm of skinnedMeshes) {
-      const posAttr = sm.geometry?.attributes?.position;
-      if (!posAttr) continue;
-      sm.bindMode = THREE.DetachedBindMode;
-      sm.bindMatrixInverse.copy(sm.bindMatrix).invert();
-      sm.updateMatrixWorld(true);
-      sm.skeleton.update();
-      for (let v = 0; v < posAttr.count; v++) {
-        sm.getVertexPosition(v, vPos);
-        posAttr.setXYZ(v, vPos.x, vPos.y, vPos.z);
+      const geom = sm.geometry;
+      const posAttr = geom?.attributes?.position;
+      const skinIdxAttr = geom?.attributes?.skinIndex;
+      const skinWtAttr = geom?.attributes?.skinWeight;
+      const skel = sm.skeleton;
+      if (!posAttr || !skel?.bones?.length || !skel.boneInverses?.length || !skinIdxAttr || !skinWtAttr) {
+        continue;
       }
+
+      sm.bindMode = THREE.AttachedBindMode;
+      sm.updateMatrixWorld(true);
+      skel.update();
+
+      const numBones = skel.bones.length;
+      const boneMats = new Array<Float32Array | null>(numBones);
+      for (let b = 0; b < numBones; b++) {
+        const boneObj = skel.bones[b];
+        const boneInv = skel.boneInverses[b];
+        if (!boneObj || !boneInv) {
+          boneMats[b] = null;
+          continue;
+        }
+        tmpSkinMat
+          .copy(sm.bindMatrixInverse)
+          .multiply(boneObj.matrixWorld)
+          .multiply(boneInv)
+          .multiply(sm.bindMatrix);
+        boneMats[b] = new Float32Array(tmpSkinMat.elements);
+      }
+
+      const normAttr = geom.attributes?.normal;
+      const morphPosAttrs = geom.morphAttributes?.position;
+      const morphRel = Boolean(geom.morphTargetsRelative);
+      const mBuf = new Float32Array(16);
+
+      for (let v = 0; v < posAttr.count; v++) {
+        const i0 = Math.round(skinIdxAttr.getX(v));
+        const i1 = Math.round(skinIdxAttr.getY(v));
+        const i2 = Math.round(skinIdxAttr.getZ(v));
+        const i3 = Math.round(skinIdxAttr.getW(v));
+        const w0 = skinWtAttr.getX(v);
+        const w1 = skinWtAttr.getY(v);
+        const w2 = skinWtAttr.getZ(v);
+        const w3 = skinWtAttr.getW(v);
+
+        mBuf.fill(0);
+        let usedWeight = 0;
+        const accum = (bi: number, wt: number) => {
+          if (wt === 0 || bi < 0 || bi >= numBones) return;
+          const bm = boneMats[bi];
+          if (!bm) return;
+          usedWeight += wt;
+          for (let k = 0; k < 16; k++) mBuf[k] += bm[k] * wt;
+        };
+        accum(i0, w0);
+        accum(i1, w1);
+        accum(i2, w2);
+        accum(i3, w3);
+        if (Math.abs(usedWeight) < 1e-6) continue;
+
+        const m0 = mBuf[0], m1 = mBuf[1], m2 = mBuf[2];
+        const m4 = mBuf[4], m5 = mBuf[5], m6 = mBuf[6];
+        const m8 = mBuf[8], m9 = mBuf[9], m10 = mBuf[10];
+        const m12 = mBuf[12], m13 = mBuf[13], m14 = mBuf[14];
+
+        if (morphPosAttrs && morphPosAttrs.length > 0) {
+          for (let m = 0; m < morphPosAttrs.length; m++) {
+            const mAttr = morphPosAttrs[m];
+            if (!mAttr || v >= mAttr.count) continue;
+            const mx = mAttr.getX(v);
+            const my = mAttr.getY(v);
+            const mz = mAttr.getZ(v);
+            if (morphRel) {
+              mAttr.setXYZ(
+                v,
+                m0 * mx + m4 * my + m8 * mz,
+                m1 * mx + m5 * my + m9 * mz,
+                m2 * mx + m6 * my + m10 * mz
+              );
+            } else {
+              mAttr.setXYZ(
+                v,
+                m0 * mx + m4 * my + m8 * mz + m12,
+                m1 * mx + m5 * my + m9 * mz + m13,
+                m2 * mx + m6 * my + m10 * mz + m14
+              );
+            }
+          }
+        }
+
+        const px = posAttr.getX(v);
+        const py = posAttr.getY(v);
+        const pz = posAttr.getZ(v);
+        posAttr.setXYZ(
+          v,
+          m0 * px + m4 * py + m8 * pz + m12,
+          m1 * px + m5 * py + m9 * pz + m13,
+          m2 * px + m6 * py + m10 * pz + m14
+        );
+
+        if (normAttr && v < normAttr.count) {
+          const nx = normAttr.getX(v);
+          const ny = normAttr.getY(v);
+          const nz = normAttr.getZ(v);
+          const tx = m0 * nx + m4 * ny + m8 * nz;
+          const ty = m1 * nx + m5 * ny + m9 * nz;
+          const tz = m2 * nx + m6 * ny + m10 * nz;
+          const nLen = Math.hypot(tx, ty, tz);
+          if (nLen > 1e-6) {
+            normAttr.setXYZ(v, tx / nLen, ty / nLen, tz / nLen);
+          }
+        }
+      }
+
       posAttr.needsUpdate = true;
-      sm.geometry.computeVertexNormals();
-      sm.geometry.computeBoundingSphere();
+      if (normAttr) normAttr.needsUpdate = true;
+      if (morphPosAttrs) {
+        for (const mAttr of morphPosAttrs) {
+          if (mAttr) mAttr.needsUpdate = true;
+        }
+      }
+      geom.computeBoundingSphere();
     }
   }
 
@@ -2085,6 +3519,7 @@ function attachExtraModelToPrimary(
   extraRoot.updateMatrixWorld(true);
   const oldBoneRestWorld = new Map<THREE.Object3D, THREE.Matrix4>();
   for (const sm of skinnedMeshes) {
+    if (!sm.skeleton?.bones) continue;
     for (const b of sm.skeleton.bones) {
       if (b && !oldBoneRestWorld.has(b)) {
         oldBoneRestWorld.set(b, b.matrixWorld.clone());
@@ -2095,26 +3530,31 @@ function attachExtraModelToPrimary(
   // 3) Re-parent EVERY unmatched bone AND any non-Bone skeleton joint node onto primaryRoot
   const skeletonNodes = new Set<THREE.Object3D>();
   for (const sm of skinnedMeshes) {
-    for (const b of sm.skeleton.bones) skeletonNodes.add(b);
+    if (!sm.skeleton?.bones) continue;
+    for (const b of sm.skeleton.bones) {
+      if (b) skeletonNodes.add(b);
+    }
   }
 
   const topUnmatchedRoots: { node: THREE.Object3D; target: THREE.Object3D }[] = [];
   extraRoot.traverse((obj) => {
     const isJoint = (obj as THREE.Bone).isBone || skeletonNodes.has(obj);
     if (!isJoint) return;
-    if (findPrimaryBone(primaryBones, obj.name)) return;
+    if ((obj as THREE.Bone).isBone && activeMatchedExtraToPrim.has(obj as THREE.Bone)) {
+      return;
+    }
 
     const parentIsUnmatchedJoint =
       obj.parent &&
       ((obj.parent as THREE.Bone).isBone || skeletonNodes.has(obj.parent)) &&
-      !findPrimaryBone(primaryBones, obj.parent.name);
+      !activeMatchedExtraToPrim.has(obj.parent as THREE.Bone);
     if (parentIsUnmatchedJoint) return;
 
     let target: THREE.Object3D = primaryHips;
     let cur: THREE.Object3D | null = obj.parent;
     while (cur && cur !== extraRoot) {
       if ((cur as THREE.Bone).isBone || skeletonNodes.has(cur)) {
-        const matchedAnc = findPrimaryBone(primaryBones, cur.name);
+        const matchedAnc = activeMatchedExtraToPrim.get(cur as THREE.Bone);
         if (matchedAnc) {
           target = matchedAnc;
           break;
@@ -2131,7 +3571,7 @@ function attachExtraModelToPrimary(
     topUnmatchedRoots.push({ node: obj, target });
   });
   for (const item of topUnmatchedRoots) {
-    item.target.attach(item.node);
+    safeAttach(item.target, item.node);
   }
 
   primaryRoot.updateMatrixWorld(true);
@@ -2143,10 +3583,15 @@ function attachExtraModelToPrimary(
   wrapper.updateMatrixWorld(true);
 
   // 4) Rebind SkinnedMeshes cleanly onto aligned bones inside primaryRoot,
-  // preserving TransformLink-based boneInverses whenever pose wasn't re-baked!
+  // preserving original bindMatrix & TransformLink-based boneInverses whenever pose wasn't re-baked!
   const invTargetMat = new THREE.Matrix4();
   for (const sm of skinnedMeshes) {
-    wrapper.attach(sm);
+    if (!sm.skeleton?.bones?.length) {
+      safeAttach(wrapper, sm);
+      continue;
+    }
+    const preservedBindMat = sm.bindMatrix.clone();
+    safeAttach(wrapper, sm);
     sm.bindMode = THREE.AttachedBindMode;
     sm.updateMatrixWorld(true);
 
@@ -2154,41 +3599,47 @@ function attachExtraModelToPrimary(
     const newBoneInverses: THREE.Matrix4[] = [];
     for (let i = 0; i < sm.skeleton.bones.length; i++) {
       const oldBone = sm.skeleton.bones[i];
-      const oldInv = sm.skeleton.boneInverses[i];
-      const match = findPrimaryBone(primaryBones, oldBone.name);
+      if (!oldBone) continue;
+      const oldInv = sm.skeleton.boneInverses?.[i];
+      const match = activeMatchedExtraToPrim.get(oldBone);
       const targetBone = match ?? oldBone;
 
       // Strict guarantee: ZERO bones may remain outside primaryRoot!
       if (!isDescendantOf(targetBone, primaryRoot)) {
-        primaryHips.attach(targetBone);
+        safeAttach(primaryHips, targetBone);
       }
       targetBone.updateMatrixWorld(true);
       newBones.push(targetBone);
 
       if (!poseBaked && oldInv) {
         const oldW = oldBoneRestWorld.get(oldBone) ?? oldBone.matrixWorld;
-        invTargetMat.copy(targetBone.matrixWorld).invert();
-        newBoneInverses.push(
-          invTargetMat.clone().multiply(oldW).multiply(oldInv)
-        );
+        if (safeInvertMatrix(targetBone.matrixWorld, invTargetMat)) {
+          newBoneInverses.push(
+            invTargetMat.clone().multiply(oldW).multiply(oldInv)
+          );
+        }
       }
     }
 
+    if (newBones.length === 0) continue;
     if (poseBaked || newBoneInverses.length !== newBones.length) {
       const newSkel = new THREE.Skeleton(newBones);
       newSkel.calculateInverses();
       sm.bind(newSkel, sm.matrixWorld.clone());
     } else {
       const newSkel = new THREE.Skeleton(newBones, newBoneInverses);
-      sm.bind(newSkel, sm.matrixWorld.clone());
+      sm.bind(newSkel, preservedBindMat);
+      if (safeInvertMatrix(sm.matrixWorld, invTargetMat)) {
+        sm.bindMatrixInverse.copy(invTargetMat);
+      }
     }
   }
 
   for (const rm of rigidMeshes) {
     if (!isDescendantOf(rm.targetParent, primaryRoot)) {
-      primaryHips.attach(rm.mesh);
+      safeAttach(primaryHips, rm.mesh);
     } else {
-      rm.targetParent.attach(rm.mesh);
+      safeAttach(rm.targetParent, rm.mesh);
     }
   }
 }
@@ -2285,10 +3736,11 @@ export async function loadAvatarFromRecord(
     }[] = [];
 
     const first = await parseSingleSubModel(record.format, record.data, manager, false);
+    const firstScore = scoreHumanoidSkeleton(first.root, first.vrm, record.name, true);
     parsedParts.push({
       name: record.name,
       ...first,
-      score: scoreHumanoidSkeleton(first.root, first.vrm),
+      score: firstScore,
     });
 
     for (let i = 0; i < record.extraModels.length; i++) {
@@ -2301,19 +3753,30 @@ export async function loadAvatarFromRecord(
       await maybeYield();
       try {
         const subParsed = await parseSingleSubModel(sub.format, sub.data, manager, false);
-        parsedParts.push({
-          name: sub.name,
-          ...subParsed,
-          score: scoreHumanoidSkeleton(subParsed.root, subParsed.vrm),
-        });
+        const subScore = scoreHumanoidSkeleton(
+          subParsed.root,
+          subParsed.vrm,
+          sub.name,
+          false
+        );
+        if (subScore >= 0) {
+          parsedParts.push({
+            name: sub.name,
+            ...subParsed,
+            score: subScore,
+          });
+        }
       } catch {
         // Skip non-mesh helper FBXs
       }
     }
 
-    // Always make the fullest humanoid skeleton the primary root so Head/Hair/Outfit attach onto Body!
-    parsedParts.sort((a, b) => b.score - a.score);
-    const primPart = parsedParts[0];
+    const validParts = parsedParts.filter((p) => p.score >= 0);
+    const orderedParts = validParts.length > 0 ? validParts : parsedParts;
+
+    // Always make the fullest humanoid body skeleton the primary root so Head/Hair/Outfit attach onto Body!
+    orderedParts.sort((a, b) => b.score - a.score);
+    const primPart = orderedParts[0];
     innerRoot = primPart.root;
     vrm = primPart.vrm;
     primaryFormat = primPart.format;
@@ -2321,16 +3784,89 @@ export async function loadAvatarFromRecord(
       normalizePrimaryFbxScale(innerRoot);
     }
 
-    for (let i = 1; i < parsedParts.length; i++) {
-      const part = parsedParts[i];
+    // Tag primary & extra meshes with merge source index/name BEFORE attaching so outfit priority is crystal clear
+    innerRoot.traverse((obj) => {
+      if (obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh) {
+        obj.userData.__mergeSourceIdx = 0;
+        obj.userData.__mergeSourceName = primPart.name;
+      }
+    });
+
+    // Pre-apply prefab m_IsActive visibility on primaryRoot before extra-model checks so inactive base outfits don't block active add-ons
+    const hiddenPrefSet = new Set(
+      (record.prefabHiddenMeshes ?? []).map((n) => normalizeMatKey(n))
+    );
+    const activePrefSet = new Set(
+      (record.prefabActiveMeshes ?? []).map((n) => normalizeMatKey(n))
+    );
+    const preApplyPrefabVisibility = (rootObj: THREE.Group) => {
+      rootObj.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh)) return;
+        const rawName = obj.name || '';
+        if (isUtilityMeshName(rawName) || isGeneralAnatomicalBaseName(rawName)) return;
+        let isHiddenByNodeOrAncestor = false;
+        let hasActiveOverride = false;
+        let walkNode: THREE.Object3D | null = obj;
+        while (walkNode && walkNode !== rootObj) {
+          if (walkNode.name) {
+            const wKey = normalizeMatKey(walkNode.name);
+            if (activePrefSet.has(wKey)) hasActiveOverride = true;
+            if (hiddenPrefSet.has(wKey)) isHiddenByNodeOrAncestor = true;
+          }
+          walkNode = walkNode.parent;
+        }
+        if (isHiddenByNodeOrAncestor && !hasActiveOverride) {
+          obj.visible = false;
+        }
+      });
+    };
+    preApplyPrefabVisibility(innerRoot);
+
+    // Snapshot primary bones BEFORE attaching extra parts so multiple outfits/hairs never cross-bind onto each other's physbones
+    const basePrimaryBones = buildBoneLookup(innerRoot);
+
+    // Attach head/face parts before hair/outfit accessories so Hair can bind to an added Head bone
+    const addonPriority = (n: string) =>
+      /(?:^|[._\s-])(?:head|face)(?:[._\s-]|$)/i.test(n) ? 0 : 1;
+    const extraPartsToAttach = orderedParts
+      .slice(1)
+      .sort((a, b) => addonPriority(a.name) - addonPriority(b.name));
+
+    for (let i = 0; i < extraPartsToAttach.length; i++) {
+      const part = extraPartsToAttach[i];
+      part.root.traverse((obj) => {
+        if (obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh) {
+          obj.userData.__mergeSourceIdx = i + 1;
+          obj.userData.__mergeSourceName = part.name;
+        }
+      });
+      preApplyPrefabVisibility(part.root);
       onProgress?.(`Joining ${part.name}...`, 38);
       await maybeYield();
-      attachExtraModelToPrimary(innerRoot, part.root, part.name);
+      attachExtraModelToPrimary(
+        innerRoot,
+        part.root,
+        part.name,
+        basePrimaryBones
+      );
+
+      // Register any newly added canonical humanoid bones (e.g. Head from Head.fbx) so Hair/Glasses attach cleanly to them
+      part.root.updateMatrixWorld(true);
+      innerRoot.traverse((obj) => {
+        if ((obj as THREE.Bone).isBone) {
+          const norm = normalizeBoneKey(obj.name);
+          if (norm && isCanonicalHumanoidBoneKey(norm)) {
+            if (!basePrimaryBones.has(obj.name)) basePrimaryBones.set(obj.name, obj as THREE.Bone);
+            if (!basePrimaryBones.has(obj.name.toLowerCase())) basePrimaryBones.set(obj.name.toLowerCase(), obj as THREE.Bone);
+            if (!basePrimaryBones.has(norm)) basePrimaryBones.set(norm, obj as THREE.Bone);
+          }
+        }
+      });
     }
 
     // Ensure final combined avatar height is sensible (~1.58m) after joining parts
     innerRoot.updateMatrixWorld(true);
-    const combinedBox = new THREE.Box3().setFromObject(innerRoot);
+    const combinedBox = computeCharacterMeshBox(innerRoot, false);
     const combinedSize = combinedBox.getSize(new THREE.Vector3());
     if (
       primaryFormat === 'fbx' &&
@@ -2480,15 +4016,36 @@ export async function loadAvatarFromRecord(
           }
         }
 
+        const matName = mat.name || '';
+        const combinedMatObjName = `${matName} ${obj.name || ''}`;
+        const isIntentionalGlass = /cornea|tear|glass|shadowplane|highlight|lens|crystal|gem/i.test(
+          combinedMatObjName
+        );
+        const isCutoutFeature = /lash|brow|hair|bang|fringe|lace|frill|feather|leaf|petal|net|veil/i.test(
+          combinedMatObjName
+        );
+        const isSkinOrOpaqueBody =
+          /(?:skin|hada|face|head|body|torso|thigh|leg|arm|hand|foot|feet|finger|ear(?!ring)|chest|breast|boob|oppai|butt|hip|mouth|teeth|tongue|lip|nail|肌|顔|体|素体)/i.test(
+            combinedMatObjName
+          ) && !isIntentionalGlass && !isCutoutFeature;
+
+        // Guard VRM MToon materials too so skin never accidentally renders as alpha-blended see-through
+        if (isMToon && isSkinOrOpaqueBody) {
+          mat.transparent = false;
+          mat.depthWrite = true;
+          mat.opacity = 1;
+          mat.alphaTest = 0;
+          mat.needsUpdate = true;
+        }
+
         if (!isMToon) {
-          const matName = mat.name || '';
-          const isIntentionalGlass = /cornea|tear|glass|shadowplane|highlight/i.test(
-            matName + ' ' + (obj.name || '')
-          );
+          const cleanInstanceName = matName.replace(/\s*\(instance\)$/i, '').replace(/\.\d{3}$/, '');
           const binding =
             matBindings[matName] ??
             matBindings[matName.toLowerCase()] ??
-            matBindings[normalizeMatKey(matName)];
+            matBindings[cleanInstanceName] ??
+            matBindings[cleanInstanceName.toLowerCase()] ??
+            matBindings[normalizeMatKey(cleanInstanceName)];
 
           // Prevent Blender/Unity mask/AO vertex colors from turning textured FBX hair/clothes black
           if (stdMat.vertexColors && geom?.attributes?.color) {
@@ -2503,7 +4060,13 @@ export async function loadAvatarFromRecord(
                 binding.color[2]
               );
             }
-            if (binding.isCutout) {
+            if (isSkinOrOpaqueBody) {
+              stdMat.transparent = false;
+              stdMat.depthWrite = true;
+              stdMat.alphaTest = 0;
+              stdMat.opacity = 1;
+              if (stdMat.alphaMap) stdMat.alphaMap = null;
+            } else if (binding.isCutout) {
               stdMat.alphaTest = 0.42;
               stdMat.transparent = false;
               stdMat.depthWrite = true;
@@ -2522,6 +4085,7 @@ export async function loadAvatarFromRecord(
               stdMat.depthWrite = true;
               stdMat.alphaTest = 0;
               stdMat.opacity = 1;
+              if (stdMat.alphaMap) stdMat.alphaMap = null;
             }
             if (binding.doubleSide) {
               stdMat.side = THREE.DoubleSide;
@@ -2544,14 +4108,20 @@ export async function loadAvatarFromRecord(
               );
             }
           } else {
-            // Fix Maya/Blender FBX export quirk where Opacity defaults to 0 on opaque body/head/hair meshes
-            if (stdMat.opacity <= 0.05 && !isIntentionalGlass) {
+            // Fix FBXLoader / GLTF quirk where TransparencyFactor or RGBA PNG alpha marks opaque body/skin/outfits transparent!
+            if (isSkinOrOpaqueBody || (!isIntentionalGlass && !isCutoutFeature)) {
+              stdMat.opacity = 1;
+              stdMat.transparent = false;
+              stdMat.depthWrite = true;
+              stdMat.alphaTest = 0;
+              if (stdMat.alphaMap) stdMat.alphaMap = null;
+            } else if (stdMat.opacity <= 0.05 && !isIntentionalGlass) {
               stdMat.opacity = 1;
               stdMat.transparent = false;
               stdMat.depthWrite = true;
             }
             if (!stdMat.map && matName && auxKeys.length > 0) {
-              const cleanMat = normalizeMatKey(matName);
+              const cleanMat = normalizeMatKey(cleanInstanceName);
               const matchKey = auxKeys.find((k) => {
                 const b = normalizeMatKey(stripExt(getBaseName(k)));
                 if (/normal|bump|nrm|rough|metal|mask|ao|alpha/i.test(b)) return false;
@@ -2596,12 +4166,13 @@ export async function loadAvatarFromRecord(
           if (stdMat.envMapIntensity !== undefined) {
             stdMat.envMapIntensity = 0.48;
           }
-          if (/hair|lash|brow|skirt|cloth|cape|ribbon|lace|frill/i.test(matName + obj.name)) {
+          if (/hair|lash|brow|skirt|cloth|cape|ribbon|lace|frill/i.test(combinedMatObjName)) {
             stdMat.side = THREE.DoubleSide;
-            if (stdMat.transparent && stdMat.alphaTest === 0 && stdMat.alphaMap) {
-              stdMat.alphaTest = 0.25;
+            if (stdMat.transparent && stdMat.alphaTest === 0 && (stdMat.alphaMap || !binding?.isTransparent)) {
+              stdMat.alphaTest = 0.32;
               stdMat.transparent = false;
               stdMat.depthWrite = true;
+              stdMat.opacity = 1;
             }
           }
           stdMat.needsUpdate = true;
@@ -2637,9 +4208,15 @@ export async function loadAvatarFromRecord(
 
   // Attach any primary-model rigid meshes sibling to Armature onto head/hips so they never detach during ragdoll
   const primHeadNode =
-    findLandmarkBone(innerRoot, /^(mixamorig:)?head$/i) ??
-    findLandmarkBone(innerRoot, /hips|pelvis/i);
-  const primHipsNode = findLandmarkBone(innerRoot, /hips|pelvis/i);
+    findLandmarkBone(innerRoot, /^(mixamorig:)?head$/i, /twist|roll|helper|target|offset/i) ??
+    findLandmarkBone(innerRoot, /((?:mixamorig:|j_bip_c_|bip\d+[._\s-]*)?(?:hips|pelvis|腰|センター))\b/i, /twist|roll|helper|target|offset|skirt|cloth/i);
+  const primHipsNode =
+    findLandmarkBone(
+      innerRoot,
+      /((?:mixamorig:|j_bip_c_|bip\d+[._\s-]*)?(?:hips|pelvis|腰|センター))\b/i,
+      /twist|roll|helper|target|offset|skirt|cloth/i
+    ) ??
+    findLandmarkBone(innerRoot, /hips|pelvis/i, /twist|roll|helper|target|offset/i);
   const orphanPrimRigids: { mesh: THREE.Mesh; target: THREE.Object3D }[] = [];
   innerRoot.traverse((obj) => {
     if (obj instanceof THREE.Mesh && !(obj instanceof THREE.SkinnedMesh)) {
@@ -2660,26 +4237,21 @@ export async function loadAvatarFromRecord(
       }
     }
   });
-  orphanPrimRigids.forEach((o) => o.target.attach(o.mesh));
+  orphanPrimRigids.forEach((o) => safeAttach(o.target, o.mesh));
 
   // Also ensure every SkinnedMesh on primary/extra uses AttachedBindMode and has all skeleton bones inside innerRoot
   innerRoot.traverse((obj) => {
     if (obj instanceof THREE.SkinnedMesh) {
       obj.bindMode = THREE.AttachedBindMode;
-      for (const b of obj.skeleton.bones) {
-        if (b && !isDescendantOf(b, innerRoot)) {
-          (primHipsNode ?? innerRoot).attach(b);
+      if (obj.skeleton?.bones) {
+        for (const b of obj.skeleton.bones) {
+          if (b && !isDescendantOf(b, innerRoot)) {
+            safeAttach(primHipsNode ?? innerRoot, b);
+          }
         }
       }
     }
   });
-
-  // Wrap innerRoot inside outer sceneRoot so floor-level offset is NEVER overwritten by physics!
-  innerRoot.updateMatrixWorld(true);
-  const initBox = new THREE.Box3().setFromObject(innerRoot);
-  if (isFinite(initBox.min.y)) {
-    innerRoot.position.y -= initBox.min.y;
-  }
 
   const sceneRoot = new THREE.Group();
   sceneRoot.name = `${record.name}_Root`;
@@ -2811,6 +4383,45 @@ export async function loadAvatarFromRecord(
     hairMeshObjs[0].visible = true;
   }
 
+  // Center & ground innerRoot ONLY across active visible character meshes (after hidden prefab backdrops are turned off)
+  sceneRoot.updateMatrixWorld(true);
+  const visibleCharBox = computeCharacterMeshBox(innerRoot, true);
+  const vrmHips =
+    vrm?.humanoid?.getRawBoneNode('hips') ??
+    vrm?.humanoid?.getNormalizedBoneNode('hips') ??
+    null;
+  const centerBone = primHipsNode ?? vrmHips;
+  if (centerBone) {
+    const hipCenter = new THREE.Vector3();
+    centerBone.getWorldPosition(hipCenter);
+    if (Number.isFinite(hipCenter.x) && Number.isFinite(hipCenter.z)) {
+      innerRoot.position.x -= hipCenter.x;
+      innerRoot.position.z -= hipCenter.z;
+    }
+  } else if (isFinite(visibleCharBox.min.x) && isFinite(visibleCharBox.max.x)) {
+    innerRoot.position.x -= (visibleCharBox.min.x + visibleCharBox.max.x) * 0.5;
+    innerRoot.position.z -= (visibleCharBox.min.z + visibleCharBox.max.z) * 0.5;
+  }
+  if (isFinite(visibleCharBox.min.y)) {
+    innerRoot.position.y -= visibleCharBox.min.y;
+  }
+
+  // Verify the actual visible character meshes ended up near origin; correct any unskinned/offset prefab displacement
+  sceneRoot.updateMatrixWorld(true);
+  const postCenterBox = computeCharacterMeshBox(innerRoot, true);
+  if (isFinite(postCenterBox.min.x) && isFinite(postCenterBox.max.x)) {
+    const cx = (postCenterBox.min.x + postCenterBox.max.x) * 0.5;
+    const cz = (postCenterBox.min.z + postCenterBox.max.z) * 0.5;
+    if (Math.hypot(cx, cz) > 0.65) {
+      innerRoot.position.x -= cx;
+      innerRoot.position.z -= cz;
+    }
+    if (Math.abs(postCenterBox.min.y) > 0.25) {
+      innerRoot.position.y -= postCenterBox.min.y;
+    }
+    sceneRoot.updateMatrixWorld(true);
+  }
+
   if (vrm?.expressionManager) {
     vrm.expressionManager.expressions.forEach((expr) => {
       vrmExprIndex.set(normalizeMatKey(expr.expressionName), expr.expressionName);
@@ -2820,6 +4431,12 @@ export async function loadAvatarFromRecord(
   // Register VRC-extracted controls if available (real VRChat Expressions Menu!)
   const coveredMeshIds = new Set<string>();
   const coveredShapeIds = new Set<string>();
+
+  const vrcDefaultOffSet = new Set<string>();
+  const pendingVrcControls: {
+    ctrl: VrcExtractedControl;
+    resolvedTargets: VrcActionTarget[];
+  }[] = [];
 
   if (record.vrcControls && record.vrcControls.length > 0) {
     for (const ctrl of record.vrcControls) {
@@ -2850,54 +4467,64 @@ export async function loadAvatarFromRecord(
 
       if (resolvedTargets.length === 0) continue;
 
-      // Determine current initial state of this VRChat toggle from scene visibility/weights + VRCExpressionParameters defaults
-      let initVal = ctrl.defaultValue;
       const firstT = resolvedTargets[0];
       if (firstT.type === 'mesh') {
-        const mList = meshesById.get(`mesh:${firstT.targetName}`);
-        if (mList && mList.length > 0) {
-          const allCore = resolvedTargets.every((t) => isCoreAnatomicalMesh(t.targetName));
-          if (
-            !ctrl.supportsSlider &&
-            ctrl.defaultValue < 0.5 &&
-            firstT.onValue > 0.5 &&
-            !allCore &&
-            !activeSet.has(normalizeMatKey(firstT.targetName)) &&
-            (ctrl.category === 'outfits' ||
-              ctrl.category === 'accessories' ||
-              ctrl.category === 'nsfw')
-          ) {
-            for (const rt of resolvedTargets) {
-              const ms = meshesById.get(`mesh:${rt.targetName}`);
-              ms?.forEach((m) => {
-                m.visible = false;
-              });
-            }
+        const allCore = resolvedTargets.every((t) => isCoreAnatomicalMesh(t.targetName));
+        if (
+          !ctrl.supportsSlider &&
+          ctrl.defaultValue < 0.5 &&
+          firstT.onValue > 0.5 &&
+          !allCore &&
+          !activeSet.has(normalizeMatKey(firstT.targetName)) &&
+          (ctrl.category === 'outfits' ||
+            ctrl.category === 'accessories' ||
+            ctrl.category === 'nsfw')
+        ) {
+          for (const rt of resolvedTargets) {
+            vrcDefaultOffSet.add(normalizeMatKey(rt.targetName));
+            const ms = meshesById.get(`mesh:${rt.targetName}`);
+            ms?.forEach((m) => {
+              m.visible = false;
+            });
           }
-          initVal = mList[0].visible === (firstT.onValue > 0.5) ? 1 : 0;
-        }
-      } else {
-        const bList = blendshapesById.get(`bs:${firstT.targetName}`);
-        if (bList && bList.length > 0 && bList[0].mesh.morphTargetInfluences) {
-          initVal = Math.max(
-            0,
-            Math.min(1, bList[0].mesh.morphTargetInfluences[bList[0].index] ?? 0)
-          );
         }
       }
-
-      toggles.push({
-        id: ctrl.id,
-        kind: 'vrc',
-        category: ctrl.category,
-        label: ctrl.label,
-        targetName: firstT.targetName,
-        active: initVal > 0.02,
-        value: initVal,
-        supportsSlider: ctrl.supportsSlider,
-        vrcTargets: resolvedTargets,
-      });
+      pendingVrcControls.push({ ctrl, resolvedTargets });
     }
+  }
+
+  // Final unified non-overlap pass: guarantee only ONE winning outfit/hair layer stays visible on top while keeping conflicting outfits toggleable!
+  resolveOverlappingMergedLayers(innerRoot, activeSet, hiddenSet, vrcDefaultOffSet);
+
+  for (const { ctrl, resolvedTargets } of pendingVrcControls) {
+    let initVal = ctrl.defaultValue;
+    const firstT = resolvedTargets[0];
+    if (firstT.type === 'mesh') {
+      const mList = meshesById.get(`mesh:${firstT.targetName}`);
+      if (mList && mList.length > 0) {
+        initVal = mList[0].visible === (firstT.onValue > 0.5) ? 1 : 0;
+      }
+    } else {
+      const bList = blendshapesById.get(`bs:${firstT.targetName}`);
+      if (bList && bList.length > 0 && bList[0].mesh.morphTargetInfluences) {
+        initVal = Math.max(
+          0,
+          Math.min(1, bList[0].mesh.morphTargetInfluences[bList[0].index] ?? 0)
+        );
+      }
+    }
+
+    toggles.push({
+      id: ctrl.id,
+      kind: 'vrc',
+      category: ctrl.category,
+      label: ctrl.label,
+      targetName: firstT.targetName,
+      active: initVal > 0.02,
+      value: initVal,
+      supportsSlider: ctrl.supportsSlider,
+      vrcTargets: resolvedTargets,
+    });
   }
 
   // Add remaining toggleable VRChat wearable/accessory/NSFW meshes not already covered by VRC controls
@@ -3000,6 +4627,7 @@ export async function loadAvatarFromRecord(
     meshesById,
     blendshapesById,
     physBoneNames: record.physBoneNames,
+    unityConstraints: record.unityConstraints,
     textures: Array.from(allTextures),
     cleanupUrls,
   };
