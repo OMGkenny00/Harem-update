@@ -721,7 +721,7 @@ export const SanctuaryViewport = forwardRef<
     const roomBundle = createRoomsAndLighting(scene, isSoftwareGl, maxAnisotropy);
     const physics = new SanctuaryPhysicsWorld();
     const instances: PhysicsCharacterInstance[] = [];
-    const packageSelectionOverrides = new Map<string, string>();
+    const packageSelectionOverrides = new Map<string, string | null>();
     const colliderMeshesCache: THREE.Object3D[] = [];
     const rebuildColliderMeshesCache = () => {
       colliderMeshesCache.length = 0;
@@ -752,10 +752,11 @@ export const SanctuaryViewport = forwardRef<
       const eng = engineRef.current;
       if (!eng) return;
       const menuLibrary = propsRef.current.library.map((entry) => {
+        if (!packageSelectionOverrides.has(entry.id)) return entry;
         const selectedAsset = packageSelectionOverrides.get(entry.id);
         return selectedAsset
           ? { ...entry, unityPackageSelection: { mode: 'single' as const, assetName: selectedAsset } }
-          : entry;
+          : { ...entry, unityPackageSelection: { mode: 'combined' as const } };
       });
       eng.vrMenu.redraw(
         menuLibrary,
@@ -794,7 +795,12 @@ export const SanctuaryViewport = forwardRef<
         const selectCombined = assetName === '__combined__';
         if (!selectCombined && !modelSummary.packageAssets?.includes(assetName)) return;
 
-        const previousSelection = modelSummary.unityPackageSelection ?? { mode: 'combined' as const };
+        const previousOverride = packageSelectionOverrides.get(current.modelId);
+        const previousSelection = packageSelectionOverrides.has(current.modelId)
+          ? previousOverride
+            ? { mode: 'single' as const, assetName: previousOverride }
+            : { mode: 'combined' as const }
+          : modelSummary.unityPackageSelection ?? { mode: 'combined' as const };
         const nextSelection = selectCombined
           ? { mode: 'combined' as const }
           : { mode: 'single' as const, assetName };
@@ -807,11 +813,10 @@ export const SanctuaryViewport = forwardRef<
         void (async () => {
           try {
             await updateUnityPackageSelection(modelId, nextSelection);
-            if (nextSelection.mode === 'single' && nextSelection.assetName) {
-              packageSelectionOverrides.set(modelId, nextSelection.assetName);
-            } else {
-              packageSelectionOverrides.delete(modelId);
-            }
+            packageSelectionOverrides.set(
+              modelId,
+              nextSelection.mode === 'single' ? (nextSelection.assetName ?? null) : null
+            );
             await spawnModelInternal(modelId, {
               desiredPos,
               scale: desiredScale,
@@ -823,11 +828,10 @@ export const SanctuaryViewport = forwardRef<
             const newInstanceId = latest.selectedInstanceId;
             if (!newInstanceId || newInstanceId === oldInstanceId) {
               await updateUnityPackageSelection(modelId, previousSelection);
-              if (previousSelection.mode === 'single' && previousSelection.assetName) {
-                packageSelectionOverrides.set(modelId, previousSelection.assetName);
-              } else {
-                packageSelectionOverrides.delete(modelId);
-              }
+              packageSelectionOverrides.set(
+                modelId,
+                previousSelection.mode === 'single' ? (previousSelection.assetName ?? null) : null
+              );
               latest.refreshVrMenu();
               return;
             }
@@ -848,11 +852,10 @@ export const SanctuaryViewport = forwardRef<
             } catch {
               // Keep the original scene instance even if storage rollback fails.
             }
-            if (previousSelection.mode === 'single' && previousSelection.assetName) {
-              packageSelectionOverrides.set(modelId, previousSelection.assetName);
-            } else {
-              packageSelectionOverrides.delete(modelId);
-            }
+            packageSelectionOverrides.set(
+              modelId,
+              previousSelection.mode === 'single' ? (previousSelection.assetName ?? null) : null
+            );
             engineRef.current?.refreshVrMenu();
           }
         })();
