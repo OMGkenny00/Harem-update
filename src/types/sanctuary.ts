@@ -34,6 +34,8 @@ export interface VrcActionTarget {
   targetName: string;
   onValue: number;
   offValue: number;
+  /** Optional GameObject/renderer scope for renderer-specific blendshape actions. */
+  rendererName?: string;
 }
 
 export interface VrcExtractedControl {
