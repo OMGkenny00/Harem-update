@@ -308,7 +308,21 @@ export async function mergeStoredModels(
     Object.assign(mergedAux, sec.auxFiles);
     if (sec.materialBindings) Object.assign(mergedMats, sec.materialBindings);
     (sec.vrcControls ?? []).forEach((c) => {
-      if (!vrcById.has(c.id)) vrcById.set(c.id, c);
+      let id = c.id;
+      let label = c.label;
+      if (vrcById.has(id)) {
+        // Different imported avatars can generate the same local control ID.
+        // Preserve both controls instead of silently dropping the secondary avatar's toggle.
+        const namespace = normalizeMatKey(sec.name) || sec.id;
+        const baseId = namespace + ':' + c.id;
+        id = baseId;
+        let suffix = 2;
+        while (vrcById.has(id)) {
+          id = baseId + '_' + suffix++;
+        }
+        label = c.label + ' (' + sec.name + ')';
+      }
+      vrcById.set(id, { ...c, id, label });
     });
     (sec.prefabHiddenMeshes ?? []).forEach((n) => hiddenSet.add(n));
     (sec.prefabActiveMeshes ?? []).forEach((n) => activeSet.add(n));
