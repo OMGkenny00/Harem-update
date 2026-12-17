@@ -35,5 +35,8 @@ jobs:
       - name: UnityPackage dependency selection tests
         run: npm run test:selection
 
+      - name: UnityPackage import report tests
+        run: npm run test:report
+
       - name: Production build
         run: npm run build

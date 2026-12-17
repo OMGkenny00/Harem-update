@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { logDiagnostic } from './diagnostics';
 import { normalizeExclusiveToggleGroups, parseVrcFuryToggleComponents } from './vrcfuryImport';
 import { filterModelsByPrefabDependencies } from './unityPackageAssetSelection';
+import { createUnityPackageImportReport } from './unityPackageImportReport';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { TGALoader } from 'three/addons/loaders/TGALoader.js';
@@ -28,7 +29,7 @@ import {
 
 const DB_NAME = 'sanctuary_vrm_library_v2';
 const STORE_NAME = 'models';
-const SUMMARY_CACHE_KEY = 'sanctuary_library_summaries_v2';
+const SUMMARY_CACHE_KEY = 'sanctuary_library_summaries_v3';
 
 const BLANK_1X1_PNG =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
@@ -117,6 +118,7 @@ function toSummary(r: ImportedModelRecord): ImportedModelSummary {
     mergedCount: 1 + (r.extraModels?.length ?? 0),
     packageAssets,
     unityPackageSelection: r.unityPackageSelection ?? { mode: 'combined' },
+    unityPackageImportReport: r.unityPackageImportReport,
     addedAt: r.addedAt,
   };
 }
@@ -1917,7 +1919,24 @@ async function extractMergedUnityPackage(
     }
   }
 
-  if (modelAssets.length === 0) return null;
+  const assetCountsByExtension: Record<string, number> = {};
+  for (const item of assetsByGuid.values()) {
+    if (!item.pathname) continue;
+    const ext = getFileExt(item.pathname) || '(no extension)';
+    assetCountsByExtension[ext] = (assetCountsByExtension[ext] ?? 0) + 1;
+  }
+
+  if (modelAssets.length === 0) {
+    logDiagnostic('error', 'unitypackage', 'No supported model asset was found in the UnityPackage', {
+      packageFilename,
+      archiveEntryCount: entries.length,
+      indexedAssetCount: assetsByGuid.size,
+      assetCountsByExtension,
+      prefabCount: prefabAssets.length,
+      sceneCount: sceneAssets.length,
+    });
+    return null;
+  }
 
   // 1) Parse Materials FIRST so we know which textures are actually used!
   const guidToTexKey = new Map<string, string>();
@@ -2028,10 +2047,20 @@ async function extractMergedUnityPackage(
     ) ||
     (m.bytes.byteLength < 2_000 && modelAssets.length > 1);
 
+  let utilityFilterFallbackUsed = false;
+  let excludedUtilityModels = modelAssets
+    .filter((model) => isNonBodyUtilityFbx(model))
+    .map((model) => model.name);
   let filteredModels = modelAssets.filter((m) => !isNonBodyUtilityFbx(m));
-  if (filteredModels.length === 0) filteredModels = modelAssets;
+  if (filteredModels.length === 0) {
+    // Never let a heuristic silently reject an entire otherwise-loadable package.
+    utilityFilterFallbackUsed = true;
+    excludedUtilityModels = [];
+    filteredModels = modelAssets;
+  }
 
-  // Deduplicate only literal byte-for-byte duplicate FBX files packed in multiple folders
+  // Deduplicate only literal byte-for-byte duplicate FBX files packed in multiple folders.
+  const duplicateModelNames: string[] = [];
   const uniqueModels: typeof filteredModels = [];
   for (const m of filteredModels) {
     const isExactByteClone = uniqueModels.some((u) => {
@@ -2051,6 +2080,8 @@ async function extractMergedUnityPackage(
     });
     if (!isExactByteClone) {
       uniqueModels.push(m);
+    } else {
+      duplicateModelNames.push(m.name);
     }
   }
   filteredModels = uniqueModels;
@@ -2097,6 +2128,52 @@ async function extractMergedUnityPackage(
       data: m.bytes.slice().buffer,
     }));
 
+  const countControls = (source: VrcExtractedControl['source']) =>
+    vrcControls.filter((control) => control.source === source).length;
+  const importReport = createUnityPackageImportReport({
+    sourcePackage: packageFilename,
+    importedAt: Date.now(),
+    archiveEntryCount: entries.length,
+    indexedAssetCount: assetsByGuid.size,
+    assetCountsByExtension,
+    modelAssetCount: modelAssets.length,
+    excludedUtilityModels,
+    utilityFilterFallbackUsed,
+    excludedDuplicateModels: duplicateModelNames,
+    excludedUnreferencedModels: unreferencedModelAssetNames,
+    usedPrefabDependencyGraph,
+    referencedModelGuidCount: prefabInfo.referencedModelGuids.size,
+    selectedModelAssets: filteredModels.map((model, index) => ({
+      name: model.name,
+      format: model.format,
+      byteLength: model.bytes.byteLength,
+      role: index === 0 ? 'primary' : 'secondary',
+    })),
+    avatarDescriptorFound: prefabInfo.hasAvatarDescriptor,
+    prefabCount: prefabAssets.length,
+    sceneCount: sceneAssets.length,
+    parsedMaterialCount: new Set(Object.values(materialBindings)).size,
+    textureAssetsFound: rawTexBuckets.length,
+    textureAssetsRetained: Object.keys(auxFiles).length,
+    controls: {
+      total: vrcControls.length,
+      vrchatMenu: countControls('vrchat-menu'),
+      modularAvatar: countControls('modular-avatar'),
+      vrcFury: countControls('vrcfury'),
+      partialVrcFury: vrcControls.filter(
+        (control) =>
+          control.source === 'vrcfury' &&
+          (control.unsupportedActions?.length ?? 0) > 0
+      ).length,
+    },
+  });
+  logDiagnostic(
+    importReport.warnings.length > 0 ? 'warning' : 'info',
+    'unitypackage',
+    'UnityPackage structured import report',
+    importReport
+  );
+
   logDiagnostic('info', 'unitypackage', 'UnityPackage model assets selected', {
     packageFilename,
     viableModelCount: filteredModels.length,
@@ -2113,6 +2190,7 @@ async function extractMergedUnityPackage(
     format: primary.format,
     sourcePackage: packageFilename,
     primaryAssetName: primary.name,
+    unityPackageImportReport: importReport,
     data: primary.bytes.slice().buffer,
     extraModels,
     auxFiles,
