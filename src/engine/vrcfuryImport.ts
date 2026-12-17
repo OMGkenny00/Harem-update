@@ -301,9 +301,19 @@ export function parseVrcFuryToggleComponents(
             offValue: 0,
           });
         } else if (actionEntry.className === 'AnimationClipAction') {
+          const clipSection = extractYamlSection(actionData, 'clip');
           const clipRef = readObjectReference(actionData, 'clip');
-          const clipGuidMatch = actionData.match(/\bclip:\s*\{[^}]*guid:\s*([a-fA-F0-9]{32})/);
-          const guid = clipRef?.guid ?? clipGuidMatch?.[1]?.toLowerCase();
+          const wrappedObjectRef = readObjectReference(clipSection, 'objRef');
+          const wrappedId = readScalar(clipSection, 'id');
+          const wrappedIdGuid = wrappedId?.match(/[a-fA-F0-9]{32}/)?.[0]?.toLowerCase();
+          const clipGuidMatch =
+            clipSection.match(/\bguid:\s*([a-fA-F0-9]{32})/) ??
+            actionData.match(/\bclip:\s*\{[^}]*guid:\s*([a-fA-F0-9]{32})/);
+          const guid =
+            clipRef?.guid ??
+            wrappedObjectRef?.guid ??
+            wrappedIdGuid ??
+            clipGuidMatch?.[1]?.toLowerCase();
           const animationTargets = guid ? options.resolveAnimationTargets(guid) : [];
           if (animationTargets.length === 0) {
             unsupportedActionCount++;
