@@ -9,6 +9,7 @@ export interface VrcFuryParserOptions {
   resolveAnimationTargets: (guid: string) => VrcActionTarget[];
   isInitiallyActive: (targetName: string) => boolean;
   classifyCategory: (rawName: string, folderHint: string, supportsSlider: boolean) => ToggleCategory;
+  shouldIncludeComponent?: (componentText: string) => boolean;
 }
 
 export interface VrcFuryParseResult {
@@ -185,6 +186,8 @@ export function parseVrcFuryToggleComponents(
   for (let i = 1; i < componentBlocks.length; i++) {
     const componentText = componentBlocks[i];
     if (/m_Enabled:\s*0\b/.test(componentText)) continue;
+    if (options.shouldIncludeComponent && !options.shouldIncludeComponent(componentText)) continue;
+    const componentId = componentText.match(/^\s*(\d+)/)?.[1] ?? String(i);
 
     const references = parseManagedReferences(componentText);
     if (references.size === 0) continue;
@@ -320,7 +323,7 @@ export function parseVrcFuryToggleComponents(
         pathParts.folderHint ?? '',
         supportsSlider
       );
-      const idSlug = (menuPath + '_' + toggleEntry.rid).replace(/[^a-zA-Z0-9_-]+/g, '_');
+      const idSlug = (componentId + '_' + menuPath + '_' + toggleEntry.rid).replace(/[^a-zA-Z0-9_-]+/g, '_');
 
       controls.push({
         id: 'vrcfury:' + idSlug,
