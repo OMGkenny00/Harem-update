@@ -4863,10 +4863,14 @@ export async function loadAvatarFromRecord(
         }
       }
 
-      if (resolvedTargets.length === 0) continue;
+      const standaloneExclusiveOff =
+        ctrl.source === 'vrcfury' &&
+        Boolean(ctrl.exclusiveOffState) &&
+        (ctrl.exclusiveTags?.length ?? 0) > 0;
+      if (resolvedTargets.length === 0 && !standaloneExclusiveOff) continue;
 
       const firstT = resolvedTargets[0];
-      if (firstT.type === 'mesh') {
+      if (firstT?.type === 'mesh') {
         const allCore = resolvedTargets.every((t) => isCoreAnatomicalMesh(t.targetName));
         if (
           !ctrl.supportsSlider &&
@@ -4933,12 +4937,12 @@ export async function loadAvatarFromRecord(
   for (const { ctrl, resolvedTargets } of pendingVrcControls) {
     let initVal = ctrl.defaultValue;
     const firstT = resolvedTargets[0];
-    if (firstT.type === 'mesh') {
+    if (firstT?.type === 'mesh') {
       const mList = meshesById.get(`mesh:${firstT.targetName}`);
       if (mList && mList.length > 0) {
         initVal = mList[0].visible === (firstT.onValue > 0.5) ? 1 : 0;
       }
-    } else {
+    } else if (firstT?.type === 'blendshape') {
       let bList = blendshapesById.get(`bs:${firstT.targetName}`);
       if (bList && firstT.rendererName) {
         const rendererMeshes = meshNameIndex.get(normalizeMatKey(firstT.rendererName)) ?? [];
@@ -4960,12 +4964,15 @@ export async function loadAvatarFromRecord(
       kind: 'vrc',
       category: ctrl.category,
       label: ctrl.label,
-      targetName: firstT.targetName,
+      targetName: firstT?.targetName ?? ctrl.label,
       active: initVal > 0.02,
       value: initVal,
       supportsSlider: ctrl.supportsSlider,
       vrcTargets: resolvedTargets,
       folderHint: ctrl.folderHint,
+      defaultValue: ctrl.defaultValue,
+      exclusiveTags: ctrl.exclusiveTags,
+      exclusiveOffState: ctrl.exclusiveOffState,
     });
   }
 
@@ -4986,6 +4993,7 @@ export async function loadAvatarFromRecord(
       active: visible,
       value: visible ? 1 : 0,
       supportsSlider: false,
+      defaultValue: visible ? 1 : 0,
     });
   });
 
@@ -5004,6 +5012,7 @@ export async function loadAvatarFromRecord(
         active: v > 0.02,
         value: v,
         supportsSlider: true,
+        defaultValue: v,
       });
     });
   }
@@ -5041,6 +5050,7 @@ export async function loadAvatarFromRecord(
         active: v > 0.02,
         value: v,
         supportsSlider: true,
+        defaultValue: v,
       });
     }
   });
@@ -5300,20 +5310,24 @@ export function applySavedTogglePreset(
   vrm: VRM | null
 ): void {
   const preset = readAllTogglePresets()[modelId];
-  if (!preset) return;
-
-  for (let i = 0; i < toggles.length; i++) {
-    const item = toggles[i];
-    if (!(item.id in preset)) continue;
-    const rawVal = preset[item.id];
-    const numVal =
-      typeof rawVal === 'number'
-        ? Math.max(0, Math.min(1, rawVal))
-        : rawVal
-          ? 1
-          : 0;
-    applyToggleItemValueToScene(item, numVal, meshesById, blendshapesById, vrm);
+  if (preset) {
+    for (let i = 0; i < toggles.length; i++) {
+      const item = toggles[i];
+      if (!(item.id in preset)) continue;
+      const rawVal = preset[item.id];
+      const numVal =
+        typeof rawVal === 'number'
+          ? Math.max(0, Math.min(1, rawVal))
+          : rawVal
+            ? 1
+            : 0;
+      applyToggleItemValueToScene(item, numVal, meshesById, blendshapesById, vrm);
+    }
   }
+
+  normalizeExclusiveToggleGroups(toggles, (item, value) => {
+    applyToggleItemValueToScene(item, value, meshesById, blendshapesById, vrm);
+  });
 }
 
 // ---------- In-Memory VR Preload Pool (Zero-Lag Spawning in VR) ----------
@@ -5419,10 +5433,19 @@ export function resetPooledAvatarToggles(modelId: string): void {
   const { asset } = entry;
   asset.toggles.forEach((item, idx) => {
     const defVal =
-      asset.defaultToggleValues[idx] ?? (item.supportsSlider ? 0 : 1);
+      asset.defaultToggleValues[idx] ?? item.defaultValue ?? (item.supportsSlider ? 0 : 1);
     applyToggleItemValueToScene(
       item,
       defVal,
+      asset.meshesById,
+      asset.blendshapesById,
+      asset.vrm
+    );
+  });
+  normalizeExclusiveToggleGroups(asset.toggles, (item, value) => {
+    applyToggleItemValueToScene(
+      item,
+      value,
       asset.meshesById,
       asset.blendshapesById,
       asset.vrm
