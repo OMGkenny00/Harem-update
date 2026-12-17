@@ -199,7 +199,7 @@ export async function mergeStoredModels(
   if (records.length < 2) return null;
 
   const isAddonName = (n: string) =>
-    /(?:outfit|cloth|dress|shirt|skirt|hoodie|sweater|jacket|pant|short|shoe|boot|sock|hair|wig|acc|hat|ear|tail|wing|bra|lingerie|bikini|underwear)/i.test(
+    /(?:outfit|cloth|blouse|dress|shirt|tshirt|tee|top|skirt|hoodie|sweater|jacket|coat|pant|trouser|short|bodysuit|leotard|overall|shoe|boot|sock|hair|wig|acc|hat|ear|tail|wing|bra|lingerie|bikini|underwear|tights)/i.test(
       n
     ) ||
     (/(?:^|[._/\s-])(?:head|face|eyes?)(?:[._/\s-]|$)/i.test(n) &&
@@ -281,6 +281,7 @@ export async function mergeStoredModels(
     name: mergedName || primary.name,
     format: primary.format,
     sourcePackage: primary.sourcePackage,
+    primaryAssetName: primary.primaryAssetName,
     data: primary.data,
     extraModels: extras,
     auxFiles: mergedAux,
@@ -593,7 +594,7 @@ interface UnityYamlAsset {
 
 function isAddonAssetPath(p: string): boolean {
   return (
-    /(?:outfit|cloth|dress|shirt|skirt|hoodie|sweater|jacket|pant|short|shoe|boot|sock|hair|wig|acc|hat|ear|tail|wing|bra|lingerie|bikini|underwear|glove|choker|stocking)/i.test(
+    /(?:outfit|cloth|blouse|dress|shirt|tshirt|tee|top|skirt|hoodie|sweater|jacket|coat|pant|trouser|short|bodysuit|leotard|overall|shoe|boot|sock|hair|wig|acc|hat|ear|tail|wing|bra|lingerie|bikini|underwear|glove|choker|stocking|tights)/i.test(
       p
     ) ||
     (/(?:^|[._/\s-])(?:head|face|eyes?)(?:[._/\s-]|$)/i.test(p) &&
@@ -1876,6 +1877,7 @@ async function extractMergedUnityPackage(
     name: stripExt(packageFilename),
     format: primary.format,
     sourcePackage: packageFilename,
+    primaryAssetName: primary.name,
     data: primary.bytes.slice().buffer,
     extraModels,
     auxFiles,
@@ -3333,6 +3335,7 @@ function attachExtraModelToPrimary(
       // Spatial overlap alone is not enough: tight clothing often occupies the
       // same volume as the body and must be preserved.
       const isExactNamedMeshDuplicate =
+        hasBounds &&
         primVc !== undefined &&
         primVc === vc &&
         primaryMeshes.some((pm) => {
@@ -3743,7 +3746,12 @@ export async function loadAvatarFromRecord(
     }[] = [];
 
     const first = await parseSingleSubModel(record.format, record.data, manager, false);
-    const firstScore = scoreHumanoidSkeleton(first.root, first.vrm, record.name, true);
+    const firstScore = scoreHumanoidSkeleton(
+      first.root,
+      first.vrm,
+      record.primaryAssetName ?? '',
+      false
+    );
     parsedParts.push({
       name: record.name,
       ...first,
