@@ -5146,6 +5146,74 @@ export async function loadAvatarFromRecord(
   const defaultToggleValues = toggles.map((t) => t.value);
   applySavedTogglePreset(record.id, toggles, meshesById, blendshapesById, vrm);
 
+  // Emit a compact structural audit after the avatar has been assembled and
+  // its source toggle defaults/presets have been applied. This is intended to
+  // make Quest-side import failures diagnosable without inspecting the scene.
+  let meshCount = 0;
+  let skinnedMeshCount = 0;
+  let skinnedMeshesWithoutSkeleton = 0;
+  let boneCount = 0;
+  let materialSlotCount = 0;
+  const seenBones = new Set<THREE.Bone>();
+  innerRoot.traverse((obj) => {
+    if (obj instanceof THREE.Bone) {
+      seenBones.add(obj);
+    }
+    if (!(obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh)) return;
+    meshCount++;
+    if (obj instanceof THREE.SkinnedMesh) {
+      skinnedMeshCount++;
+      if (!obj.skeleton || obj.skeleton.bones.length === 0) {
+        skinnedMeshesWithoutSkeleton++;
+      }
+    }
+    const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
+    materialSlotCount += materials.filter(Boolean).length;
+  });
+  boneCount = seenBones.size;
+  sceneRoot.updateMatrixWorld(true);
+  const finalVisibleBox = computeCharacterMeshBox(innerRoot, true);
+  const finalVisibleHeight = finalVisibleBox.isEmpty()
+    ? 0
+    : finalVisibleBox.getSize(new THREE.Vector3()).y;
+  const partialVrcToggleCount = toggles.filter(
+    (item) => (item.unsupportedActions?.length ?? 0) > 0
+  ).length;
+  const unresolvedMenuControlCount = (record.vrcControls ?? []).filter(
+    (control) => !toggles.some((item) => item.id === control.id)
+  ).length;
+  const auditHasWarnings =
+    (record.format === 'fbx' && skinnedMeshCount === 0) ||
+    skinnedMeshesWithoutSkeleton > 0 ||
+    partialVrcToggleCount > 0 ||
+    unresolvedMenuControlCount > 0;
+  logDiagnostic(
+    auditHasWarnings ? 'warning' : 'info',
+    'model-load',
+    'Avatar import structural audit complete',
+    {
+      modelId: record.id,
+      modelName: record.name,
+      sourcePackage: record.sourcePackage,
+      sourceFormat: record.format,
+      primaryFormat,
+      meshCount,
+      skinnedMeshCount,
+      skinnedMeshesWithoutSkeleton,
+      boneCount,
+      materialSlotCount,
+      decodedTextureCount: allTextures.size,
+      auxiliaryFileCount: auxKeys.length,
+      visibleCharacterHeight: Number.isFinite(finalVisibleHeight)
+        ? Number(finalVisibleHeight.toFixed(3))
+        : null,
+      toggleCount: toggles.length,
+      vrcFuryToggleCount: toggles.filter((item) => item.source === 'vrcfury').length,
+      partialVrcToggleCount,
+      unresolvedMenuControlCount,
+    }
+  );
+
   return {
     sceneRoot,
     vrm,
