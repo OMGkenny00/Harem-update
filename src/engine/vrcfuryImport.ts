@@ -339,11 +339,6 @@ export function parseVrcFuryToggleComponents(
       }
 
       const targets = Array.from(targetMap.values());
-      if (targets.length === 0) {
-        unsupportedControls++;
-        continue;
-      }
-
       const defaultSliderValue = Math.max(0, Math.min(1, readNumber(data, 'defaultSliderValue', 0)));
       const defaultOn = readBoolean(data, 'defaultOn');
       const defaultValue = slider ? defaultSliderValue : defaultOn ? 1 : 0;
@@ -353,6 +348,15 @@ export function parseVrcFuryToggleComponents(
             .map((tag) => tag.trim())
             .filter(Boolean)
         : [];
+      const exclusiveOffState = readBoolean(data, 'exclusiveOffState');
+
+      // A VRCFury exclusive-off entry may intentionally have no state actions:
+      // its purpose is to switch the other tagged controls off.
+      const isStandaloneExclusiveOff = exclusiveOffState && exclusiveTags.length > 0;
+      if (targets.length === 0 && !isStandaloneExclusiveOff) {
+        unsupportedControls++;
+        continue;
+      }
 
       const supportsSlider = slider;
       const category = options.classifyCategory(
@@ -374,7 +378,7 @@ export function parseVrcFuryToggleComponents(
         targets,
         source: 'vrcfury',
         exclusiveTags,
-        exclusiveOffState: readBoolean(data, 'exclusiveOffState'),
+        exclusiveOffState,
       });
 
       if (unsupportedActionCount > 0) unsupportedControls++;
