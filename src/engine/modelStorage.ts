@@ -621,6 +621,8 @@ interface PrefabSummary {
   activeNames: Set<string>;
   physBoneNames: Set<string>;
   modularControls: VrcExtractedControl[];
+  vrcFuryControls: VrcExtractedControl[];
+  vrcMenuRoots: Array<{ guid: string; prefix: string }>;
   unityConstraints?: UnityPackageConstraints;
 }
 
@@ -641,6 +643,68 @@ function parseMetaRecycleNames(metaText: string): Map<string, string> {
     }
   }
   return map;
+}
+
+interface UnityYamlAsset {
+
+interface UnityManagedReferenceEntry {
+  rid: string;
+  className: string;
+  namespace: string;
+  assembly: string;
+  data: string;
+}
+
+function parseUnityManagedReferences(componentText: string): Map<string, UnityManagedReferenceEntry> {
+  const result = new Map<string, UnityManagedReferenceEntry>();
+  const header = componentText.match(/^([ \\t]*)RefIds:\\s*$/m);
+  if (!header || header.index === undefined) return result;
+
+  const indent = header[1];
+  const marker = new RegExp('^' + indent + '-\\\\s*rid:\\\\s*(-?\\\\d+)\\\\s*$', 'gm');
+  const entriesText = componentText.slice(header.index + header[0].length);
+  const matches = Array.from(entriesText.matchAll(marker));
+
+  for (let i = 0; i < matches.length; i++) {
+    const current = matches[i];
+    const rid = current[1];
+    const start = (current.index ?? 0) + current[0].length;
+    const end = i + 1 < matches.length ? (matches[i + 1].index ?? entriesText.length) : entriesText.length;
+    const block = entriesText.slice(start, end);
+    const typeMatch = block.match(/^\\s*type:\\s*\\{\\s*class:\\s*([^,}]+),\\s*ns:\\s*([^,}]+),\\s*asm:\\s*([^}]+)\\}/m);
+    if (!typeMatch) continue;
+    const dataMatch = block.match(/^\\s*data:\\s*\\r?\\n([\\s\\S]*)$/m);
+    result.set(rid, {
+      rid,
+      className: typeMatch[1].trim(),
+      namespace: typeMatch[2].trim(),
+      assembly: typeMatch[3].trim(),
+      data: dataMatch?.[1] ?? '',
+    });
+  }
+
+  return result;
+}
+
+function readUnityYamlScalar(text: string, key: string): string | undefined {
+  for (const line of text.split(/\\r?\\n/)) {
+    const match = line.match(/^\\s*([A-Za-z0-9_]+):\\s*(.*?)\\s*$/);
+    if (match && match[1] === key) {
+      return match[2].trim().replace(/^['"]|['"]$/g, '');
+    }
+  }
+  return undefined;
+}
+
+function readUnityYamlBool(text: string, key: string, fallback = false): boolean {
+  const value = readUnityYamlScalar(text, key);
+  if (value === undefined) return fallback;
+  return /^(?:1|true|yes)$/i.test(value);
+}
+
+function isUnsupportedAvatarMenuPath(value: string): boolean {
+  // GoGo Loco is a separate VRChat locomotion/pose system, not an avatar appearance toggle.
+  return /gogoloco|go[\\s_-]*go[\\s_-]*loco/i.test(value);
 }
 
 interface UnityYamlAsset {
@@ -667,6 +731,7 @@ function parseUnityPrefabs(
   prefabAssets: UnityYamlAsset[],
   sceneAssets: UnityYamlAsset[],
   fbxFileIdToNameByGuid: Map<string, Map<string, string>>,
+  animByGuid: Map<string, string>,
   packageFilename = ''
 ): PrefabSummary {
   const referencedModelGuids = new Set<string>();
@@ -674,6 +739,8 @@ function parseUnityPrefabs(
   const activeNames = new Set<string>();
   const physBoneNames = new Set<string>();
   const modularControls: VrcExtractedControl[] = [];
+  const vrcFuryControls: VrcExtractedControl[] = [];
+  const vrcMenuRoots: Array<{ guid: string; prefix: string }> = [];
   const jointSpecs: UnityJointConstraintSpec[] = [];
   const physBoneSpecByRoot = new Map<string, UnityPhysBoneConstraintSpec>();
   const transformSpecs: UnityTransformConstraintSpec[] = [];
@@ -1299,8 +1366,115 @@ function parseUnityPrefabs(
       parseTransformConstraintBlocks('1818360611', 'lookAt');
       parseTransformConstraintBlocks('1818360610', 'scale');
 
-      // Extract Modular Avatar ObjectToggle / MenuItem definitions if present on prefabs
-      const maObjToggles = text.split(/^--- !u!114 &/m);
+      // VRCFury stores each feature in a SerializeReference graph. Read Toggle actions
+      // and Full Controller menu assets directly from that graph.
+      const componentBlocks = text.split(/^--- !u!114 &/m);
+      const VRC_FURY_SCRIPT_GUID = 'd9e94e501a2d4c95bff3d5601013d923';
+      for (let i = 1; i < componentBlocks.length; i++) {
+        const component = componentBlocks[i];
+        if (/m_Enabled:\\s*0\\b/.test(component)) continue;
+        const scriptGuid = component.match(/m_Script:\\s*\\{[^}]*guid:\\s*([0-9a-fA-F]{32})/i)?.[1]?.toLowerCase();
+        if (scriptGuid !== VRC_FURY_SCRIPT_GUID) continue;
+
+        const managedRefs = parseUnityManagedReferences(component);
+        const contentRid = component.match(/content:\\s*\\{\\s*rid:\\s*(-?\\d+)/)?.[1];
+        const feature = (contentRid ? managedRefs.get(contentRid) : undefined) ??
+          Array.from(managedRefs.values()).find((entry) => entry.namespace === 'VF.Model.Feature');
+        if (!feature) continue;
+
+        if (feature.className === 'FullController') {
+          const menuRefs = Array.from(feature.data.matchAll(/menu:\\s*\\{[^}]*guid:\\s*([0-9a-fA-F]{32})[^}]*\\}/g));
+          for (let menuIndex = 0; menuIndex < menuRefs.length; menuIndex++) {
+            const menuRef = menuRefs[menuIndex];
+            const nextIndex = menuRefs[menuIndex + 1]?.index ?? feature.data.length;
+            const entryText = feature.data.slice(menuRef.index ?? 0, nextIndex);
+            const prefix = readUnityYamlScalar(entryText, 'prefix') ?? '';
+            const guid = menuRef[1].toLowerCase();
+            if (guid && !isUnsupportedAvatarMenuPath(prefix)) {
+              vrcMenuRoots.push({ guid, prefix: prefix.replace(/\\s*\\/\\s*/g, ' / ').trim() });
+            }
+          }
+          continue;
+        }
+
+        if (feature.className !== 'Toggle') continue;
+        const menuPath = (readUnityYamlScalar(feature.data, 'name') ?? '').trim();
+        if (!menuPath || isUnsupportedAvatarMenuPath(menuPath) || readUnityYamlBool(feature.data, 'holdButton')) {
+          continue;
+        }
+
+        const pathParts = menuPath.split('/').map((part) => part.trim()).filter(Boolean);
+        const label = pathParts.pop() ?? menuPath;
+        const folderHint = pathParts.length > 0 ? pathParts.join(' / ') : 'VRCFury';
+        const supportsSlider = readUnityYamlBool(feature.data, 'slider');
+        const defaultSliderValue = Number(readUnityYamlScalar(feature.data, 'defaultSliderValue') ?? '0');
+        const defaultValue = supportsSlider
+          ? Math.max(0, Math.min(1, Number.isFinite(defaultSliderValue) ? defaultSliderValue : 0))
+          : readUnityYamlBool(feature.data, 'defaultOn') ? 1 : 0;
+
+        const actionsMatch = feature.data.match(/actions:\\s*\\r?\\n((?:[ \\t]*-\\s*rid:\\s*-?\\d+[ \\t]*(?:\\r?\\n|$))+)/);
+        if (!actionsMatch) continue;
+        const actionRids = Array.from(actionsMatch[1].matchAll(/rid:\\s*(-?\\d+)/g)).map((match) => match[1]);
+        const targets: VrcActionTarget[] = [];
+
+        for (const actionRid of actionRids) {
+          const action = managedRefs.get(actionRid);
+          if (!action) continue;
+          if (readUnityYamlBool(action.data, 'desktopActive') || readUnityYamlBool(action.data, 'androidActive')) {
+            // The target runtime is Meta Quest / Android WebXR. Ignore desktop-only action variants.
+            if (!readUnityYamlBool(action.data, 'androidActive')) continue;
+          }
+          if (readUnityYamlBool(action.data, 'remoteOnly')) continue;
+
+          if (action.className === 'ObjectToggleAction') {
+            const objectRef = action.data.match(/obj:\\s*\\{[^}]*fileID:\\s*(-?\\d+)(?:,\\s*guid:\\s*([0-9a-fA-F]{32}))?[^}]*\\}/);
+            if (!objectRef || objectRef[1] === '0') continue;
+            const targetName = resolveObjRef(objectRef[1], objectRef[2]);
+            if (!targetName) continue;
+
+            const mode = Number(readUnityYamlScalar(action.data, 'mode') ?? '0');
+            const initiallyActive = activeNames.has(targetName) && !hiddenNames.has(targetName);
+            let onValue: number;
+            if (mode === 0) onValue = 1;
+            else if (mode === 1) onValue = 0;
+            else if (mode === 2) onValue = initiallyActive ? 0 : 1;
+            else continue;
+            targets.push({
+              type: 'mesh',
+              targetName,
+              onValue,
+              offValue: 1 - onValue,
+            });
+          } else if (action.className === 'AnimationClipAction') {
+            const clipGuid = action.data.match(/clip:\\s*\\{[^}]*guid:\\s*([0-9a-fA-F]{32})/i)?.[1]?.toLowerCase();
+            if (!clipGuid) continue;
+            const animationText = animByGuid.get(clipGuid);
+            if (animationText) targets.push(...parseUnityAnimTargets(animationText));
+          }
+          // Other VRCFury actions (material swaps, SPS, contacts, physbone resets, etc.)
+          // are intentionally ignored until the runtime can reproduce their behaviour.
+        }
+
+        const uniqueTargets = new Map<string, VrcActionTarget>();
+        for (const target of targets) {
+          const key = target.type + ':' + normalizeMatKey(target.targetName);
+          uniqueTargets.set(key, target);
+        }
+        if (uniqueTargets.size === 0) continue;
+
+        vrcFuryControls.push({
+          id: 'vrcfury:' + vrcFuryControls.length + '_' + normalizeMatKey(menuPath),
+          label: cleanLabel(label) || label,
+          folderHint,
+          category: classifyToggleCategory(supportsSlider ? 'blendshape' : 'mesh', menuPath, folderHint),
+          supportsSlider,
+          defaultValue,
+          targets: Array.from(uniqueTargets.values()),
+        });
+      }
+
+      // Extract Modular Avatar ObjectToggle / MenuItem definitions if present on prefabs.
+      const maObjToggles = componentBlocks;
       for (let i = 1; i < maObjToggles.length; i++) {
         const blk = maObjToggles[i];
         if (!/m_Objects:|PortableControl:|isDefault:|automaticValue:/i.test(blk)) continue;
@@ -1364,49 +1538,48 @@ function parseUnityPrefabs(
     activeNames,
     physBoneNames,
     modularControls,
+    vrcFuryControls,
+    vrcMenuRoots,
     unityConstraints,
   };
 }
 
 function parseUnityAnimTargets(animText: string): VrcActionTarget[] {
   const targets: VrcActionTarget[] = [];
-  const curveBlocks = animText.split(/-\s*curve:\s*\r?\n/);
+  const curveBlocks = animText.split(/-\\s*curve:\\s*\\r?\\n/);
+  const normalizeWeight = (value: number): number =>
+    value > 1.5 ? Math.max(0, Math.min(1, value / 100)) : Math.max(0, Math.min(1, value));
 
   for (let i = 1; i < curveBlocks.length; i++) {
     const blk = curveBlocks[i];
-    const attrM = blk.match(/attribute:\s*([^\r\n]+)/);
-    const pathM = blk.match(/path:\s*([^\r\n]*)/);
+    const attrM = blk.match(/attribute:\\s*([^\\r\\n]+)/);
+    const pathM = blk.match(/path:\\s*([^\\r\\n]*)/);
     if (!attrM) continue;
 
     const attr = attrM[1].trim().replace(/^['"]|['"]$/g, '');
     const rawPath = (pathM ? pathM[1] : '').trim().replace(/^['"]|['"]$/g, '');
     const leafName = getBaseName(rawPath);
+    const curveSection = blk.match(/m_Curve:\\s*\\r?\\n([\\s\\S]*?)(?=\\r?\\n\\s*[A-Za-z_][A-Za-z0-9_]*:|$)/);
+    const values = curveSection
+      ? Array.from(curveSection[1].matchAll(/\\bvalue:\\s*([\\d.eE+-]+)/g))
+          .map((match) => Number(match[1]))
+          .filter(Number.isFinite)
+      : [];
+    if (values.length === 0) continue;
 
-    // Grab first keyframe value: `value: <num>` inside m_Curve
-    const valM = blk.match(/m_Curve:[\s\S]{0,400}?\bvalue:\s*([\d.eE+-]+)/);
-    if (!valM) continue;
-    const val = parseFloat(valM[1]);
-    if (!Number.isFinite(val)) continue;
+    const firstValue = values[0];
+    const lastValue = values[values.length - 1];
 
     if ((attr === 'm_IsActive' || attr === 'm_Enabled') && leafName) {
-      const isOn = val > 0.5 ? 1 : 0;
-      targets.push({
-        type: 'mesh',
-        targetName: leafName,
-        onValue: isOn,
-        offValue: isOn === 1 ? 0 : 1,
-      });
+      const onValue = lastValue > 0.5 ? 1 : 0;
+      const offValue = firstValue !== lastValue ? (firstValue > 0.5 ? 1 : 0) : 1 - onValue;
+      targets.push({ type: 'mesh', targetName: leafName, onValue, offValue });
     } else if (attr.startsWith('blendShape.')) {
       const shapeName = attr.slice('blendShape.'.length).trim();
       if (shapeName) {
-        // Unity stores blendShape weights in 0..100 scale
-        const normVal = val > 1.5 ? Math.min(1, val / 100) : Math.max(0, val);
-        targets.push({
-          type: 'blendshape',
-          targetName: shapeName,
-          onValue: normVal,
-          offValue: normVal > 0.5 ? 0 : 1,
-        });
+        const onValue = normalizeWeight(lastValue);
+        const offValue = firstValue !== lastValue ? normalizeWeight(firstValue) : (onValue > 0.5 ? 0 : 1);
+        targets.push({ type: 'blendshape', targetName: shapeName, onValue, offValue });
       }
     }
   }
@@ -1538,7 +1711,8 @@ function parseVrcExpressionDefaults(
 function parseVrcExpressionsMenus(
   assetTextsByGuid: Map<string, { pathname: string; text: string }>,
   rootMenuGuid: string | undefined,
-  paramToActions: Map<string, VrcActionTarget[]>
+  paramToActions: Map<string, VrcActionTarget[]>,
+  additionalMenuRoots: Array<{ guid: string; prefix: string }> = []
 ): VrcExtractedControl[] {
   const paramDefaults = parseVrcExpressionDefaults(assetTextsByGuid);
   const menuAssets = new Map<string, string>();
@@ -1557,8 +1731,9 @@ function parseVrcExpressionsMenus(
   const seenKeys = new Set<string>();
 
   const walkMenu = (guid: string, folderHint: string, depth: number) => {
-    if (depth > 6 || visitedMenus.has(guid)) return;
-    visitedMenus.add(guid);
+    const visitKey = guid + '::' + folderHint;
+    if (depth > 6 || visitedMenus.has(visitKey)) return;
+    visitedMenus.add(visitKey);
     const yaml = menuAssets.get(guid);
     if (!yaml) return;
 
@@ -1588,19 +1763,16 @@ function parseVrcExpressionsMenus(
         continue;
       }
 
-      // Support Toggle(2/102), Button(1/101), RadialPuppet(5/201), TwoAxis/FourAxisPuppet(4/104/105)
-      if (!paramName && ctrlType !== 2 && ctrlType !== 102) continue;
-      const valKey = paramName ? `${paramName}==${Math.round(ctrlVal)}` : '';
-      const targets =
-        (valKey ? paramToActions.get(valKey) : undefined) ??
-        (paramName ? paramToActions.get(paramName) : undefined) ??
-        [];
-      const supportsSlider =
-        ctrlType === 4 ||
-        ctrlType === 5 ||
-        ctrlType === 104 ||
-        ctrlType === 105 ||
-        ctrlType === 201;
+      // Persistent Toggle and single-parameter Radial Puppet are supported by this runtime.
+      // Momentary Buttons and multi-axis puppets have different interaction semantics and are skipped.
+      const isToggle = ctrlType === 2 || ctrlType === 102;
+      const supportsSlider = ctrlType === 5 || ctrlType === 201;
+      if (!isToggle && !supportsSlider) continue;
+      if (!paramName) continue;
+      if (isUnsupportedAvatarMenuPath(folderHint + ' ' + label)) continue;
+      const valKey = paramName + '==' + Math.round(ctrlVal);
+      const targets = paramToActions.get(valKey) ?? paramToActions.get(paramName) ?? [];
+      if (targets.length === 0) continue;
       const key = `${folderHint}::${label}::${paramName}::${Math.round(ctrlVal)}`;
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
@@ -1624,16 +1796,7 @@ function parseVrcExpressionsMenus(
         category,
         supportsSlider,
         defaultValue: initMatchVal,
-        targets: targets.length > 0
-          ? targets
-          : [
-              {
-                type: supportsSlider ? 'blendshape' : 'mesh',
-                targetName: paramName || label,
-                onValue: 1,
-                offValue: 0,
-              },
-            ],
+        targets,
       });
     }
   };
@@ -1641,7 +1804,10 @@ function parseVrcExpressionsMenus(
   if (rootMenuGuid && menuAssets.has(rootMenuGuid)) {
     walkMenu(rootMenuGuid, '', 0);
   }
-  // If rootMenu wasn't linked or missed submenus, pick top-level menus too
+  for (const root of additionalMenuRoots) {
+    if (menuAssets.has(root.guid)) walkMenu(root.guid, root.prefix, 0);
+  }
+  // If root menu references were unavailable, inspect top-level menus as a conservative fallback.
   if (results.length === 0) {
     for (const guid of menuAssets.keys()) {
       walkMenu(guid, '', 0);
@@ -1855,6 +2021,7 @@ async function extractMergedUnityPackage(
     prefabAssets,
     sceneAssets,
     fbxFileIdToNameByGuid,
+    animByGuid,
     packageFilename
   );
   const paramToActions = parseUnityControllerBindings(controllerTexts, animByGuid);
@@ -1862,9 +2029,11 @@ async function extractMergedUnityPackage(
     ...parseVrcExpressionsMenus(
       assetTextsByGuid,
       prefabInfo.rootMenuGuid,
-      paramToActions
+      paramToActions,
+      prefabInfo.vrcMenuRoots
     ),
     ...prefabInfo.modularControls,
+    ...prefabInfo.vrcFuryControls,
   ];
 
   // 4) Filter utility-only FBXs & prioritize primary model while keeping ALL real character/outfit/hair models merged
@@ -4541,6 +4710,7 @@ export async function loadAvatarFromRecord(
   const meshesById = new Map<string, THREE.Object3D[]>();
   const blendshapesById = new Map<string, BlendshapeBinding[]>();
   const meshNameIndex = new Map<string, THREE.Object3D[]>();
+  const meshTargetNamesByNormalized = new Map<string, string>();
   const shapeNameIndex = new Map<string, BlendshapeBinding[]>();
   const vrmExprIndex = new Map<string, string>();
   const validShapeSet = new Set<string>();
@@ -4627,8 +4797,22 @@ export async function loadAvatarFromRecord(
         if (!meshesById.has(meshId)) meshesById.set(meshId, []);
         meshesById.get(meshId)!.push(obj);
 
-        if (!meshNameIndex.has(nk)) meshNameIndex.set(nk, []);
-        meshNameIndex.get(nk)!.push(obj);
+        // Index named ancestors as well as the renderer itself. VRCFury and Modular Avatar
+        // often toggle a parent GameObject containing several renderers.
+        let targetNode: THREE.Object3D | null = obj;
+        while (targetNode && targetNode !== innerRoot) {
+          const targetName = targetNode.name?.trim();
+          const targetKey = normalizeMatKey(targetName || '');
+          if (targetKey) {
+            if (!meshNameIndex.has(targetKey)) meshNameIndex.set(targetKey, []);
+            const targetList = meshNameIndex.get(targetKey)!;
+            if (!targetList.includes(obj)) targetList.push(obj);
+            if (!meshTargetNamesByNormalized.has(targetKey)) {
+              meshTargetNamesByNormalized.set(targetKey, targetName!);
+            }
+          }
+          targetNode = targetNode.parent;
+        }
         if (!seenMeshes.has(meshId)) {
           seenMeshes.add(meshId);
           allMeshesForCount.push(rawName);
@@ -4719,9 +4903,13 @@ export async function loadAvatarFromRecord(
         if (t.type === 'mesh') {
           const hitMeshes = meshNameIndex.get(nk);
           if (hitMeshes && hitMeshes.length > 0) {
-            const actualName = hitMeshes[0].name;
+            const actualName = meshTargetNamesByNormalized.get(nk) ?? hitMeshes[0].name;
+            const groupId = 'mesh:' + actualName;
+            if (!meshesById.has(groupId)) meshesById.set(groupId, hitMeshes.slice());
             resolvedTargets.push({ ...t, targetName: actualName });
-            coveredMeshIds.add(`mesh:${actualName}`);
+            coveredMeshIds.add(groupId);
+            // Do not also expose one fallback toggle for every renderer already controlled by this group action.
+            hitMeshes.forEach((mesh) => coveredMeshIds.add('mesh:' + mesh.name));
           }
         } else {
           const hitShapes = shapeNameIndex.get(nk);
