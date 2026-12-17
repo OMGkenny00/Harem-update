@@ -3746,10 +3746,12 @@ export async function loadAvatarFromRecord(
     }[] = [];
 
     const first = await parseSingleSubModel(record.format, record.data, manager, false);
+    const firstPartName =
+      record.primaryAssetName ?? (record.sourcePackage ? '' : record.name);
     const firstScore = scoreHumanoidSkeleton(
       first.root,
       first.vrm,
-      record.primaryAssetName ?? '',
+      firstPartName,
       false
     );
     parsedParts.push({
