@@ -4937,12 +4937,12 @@ export async function loadAvatarFromRecord(
   for (const { ctrl, resolvedTargets } of pendingVrcControls) {
     let initVal = ctrl.defaultValue;
     const firstT = resolvedTargets[0];
-    if (firstT?.type === 'mesh') {
+    if (ctrl.source !== 'vrcfury' && firstT?.type === 'mesh') {
       const mList = meshesById.get(`mesh:${firstT.targetName}`);
       if (mList && mList.length > 0) {
         initVal = mList[0].visible === (firstT.onValue > 0.5) ? 1 : 0;
       }
-    } else if (firstT?.type === 'blendshape') {
+    } else if (ctrl.source !== 'vrcfury' && firstT?.type === 'blendshape') {
       let bList = blendshapesById.get(`bs:${firstT.targetName}`);
       if (bList && firstT.rendererName) {
         const rendererMeshes = meshNameIndex.get(normalizeMatKey(firstT.rendererName)) ?? [];
