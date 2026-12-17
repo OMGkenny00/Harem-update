@@ -311,6 +311,7 @@ export interface PhysicsCharacterInstance {
   restShinDirR: THREE.Vector3;
   pelvisOffsetFromFloor: number;
   toggles: ModelToggleItem[];
+  defaultToggleValues: number[];
   meshesById: Map<string, THREE.Object3D[]>;
   blendshapesById: Map<string, BlendshapeBinding[]>;
   cleanupUrls: string[];
@@ -2801,6 +2802,7 @@ export class SanctuaryPhysicsWorld {
       restShinDirR,
       pelvisOffsetFromFloor,
       toggles: asset.toggles,
+      defaultToggleValues: asset.defaultToggleValues,
       meshesById: asset.meshesById,
       blendshapesById: asset.blendshapesById,
       cleanupUrls: asset.cleanupUrls,
