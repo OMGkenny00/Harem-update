@@ -6,7 +6,8 @@ import {
 
 const originalWarn = console.warn;
 const forwarded: unknown[][] = [];
-console.warn = (...args: unknown[]) => forwarded.push(args);
+const forwardingWarn = (...args: unknown[]) => forwarded.push(args);
+console.warn = forwardingWarn;
 
 try {
   const result = captureFbxLoaderWarnings(() => {
