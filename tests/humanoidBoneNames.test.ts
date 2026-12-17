@@ -72,3 +72,34 @@ assert.equal(
   structuralB,
   'prefer a semantically specific bone label before chain size'
 );
+
+
+const bodySkeleton = { name: 'body-skeleton' };
+const clothingSkeleton = { name: 'clothing-skeleton' };
+assert.equal(
+  selectBestHumanoidSkeletonCandidate([
+    { value: clothingSkeleton, mappedRoleCount: 16, isBodyMesh: false, vertexCount: 24000, boneCount: 220 },
+    { value: bodySkeleton, mappedRoleCount: 16, isBodyMesh: true, vertexCount: 18000, boneCount: 220 },
+  ]),
+  bodySkeleton,
+  'the body mesh wins when skeleton role coverage is equal'
+);
+
+const completeSkeleton = { name: 'complete-skeleton' };
+assert.equal(
+  selectBestHumanoidSkeletonCandidate([
+    { value: bodySkeleton, mappedRoleCount: 8, isBodyMesh: true, vertexCount: 30000, boneCount: 220 },
+    { value: completeSkeleton, mappedRoleCount: 16, isBodyMesh: false, vertexCount: 12000, boneCount: 220 },
+  ]),
+  completeSkeleton,
+  'complete humanoid role coverage beats a larger but incomplete mesh'
+);
+
+assert.equal(
+  selectBestHumanoidSkeletonCandidate([
+    { value: {}, mappedRoleCount: 12, isBodyMesh: false, vertexCount: 10000, boneCount: 200 },
+    { value: {}, mappedRoleCount: 12, isBodyMesh: false, vertexCount: 10000, boneCount: 200 },
+  ]),
+  null,
+  'identical skeleton candidates remain ambiguous'
+);
