@@ -13,10 +13,14 @@ export type CharacterPhysicsMode =
 
 export type ImportedModelFormat = 'vrm' | 'glb' | 'fbx';
 
+export type UnityPackageModelRole = 'body-candidate' | 'attachment';
+
 export interface ExtraSubModel {
   name: string;
   format: ImportedModelFormat;
   data: ArrayBuffer;
+  /** Whether this package asset competes for the primary body or is an add-on. */
+  role?: UnityPackageModelRole;
 }
 
 export interface UnityMaterialBinding {
@@ -154,6 +158,8 @@ export interface ImportedModelRecord {
   sourcePackage?: string;
   /** Name of the primary asset extracted from a multi-asset UnityPackage. */
   primaryAssetName?: string;
+  /** Import-time classification used to choose the body without attaching alternate base models. */
+  primaryAssetRole?: UnityPackageModelRole;
   /** Persisted composition choice for UnityPackages containing multiple model assets. */
   unityPackageSelection?: UnityPackageSelection;
   /** Serializable import audit for the source UnityPackage; never contains binary assets. */

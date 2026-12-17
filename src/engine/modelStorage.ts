@@ -3,7 +3,11 @@ import { ungzip } from 'pako';
 import * as THREE from 'three';
 import { logDiagnostic } from './diagnostics';
 import { normalizeExclusiveToggleGroups, parseVrcFuryToggleComponents } from './vrcfuryImport';
-import { filterModelsByPrefabDependencies } from './unityPackageAssetSelection';
+import {
+  filterModelsByPrefabDependencies,
+  isLikelyAvatarBodyCandidate,
+  scorePackageAssetNameAffinity,
+} from './unityPackageAssetSelection';
 import { createUnityPackageImportReport } from './unityPackageImportReport';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -20,6 +24,7 @@ import {
   UnityMaterialBinding,
   UnityPackageConstraints,
   UnityPackageSelection,
+  UnityPackageModelRole,
   UnityPhysBoneConstraintSpec,
   UnityTransformConstraintSource,
   UnityTransformConstraintSpec,
@@ -307,8 +312,10 @@ export async function mergeStoredModels(
 
   for (let i = 1; i < records.length; i++) {
     const sec = records[i];
-    extras.push({ name: sec.name, format: sec.format, data: sec.data });
-    if (sec.extraModels) extras.push(...sec.extraModels);
+    extras.push({ name: sec.name, format: sec.format, data: sec.data, role: 'attachment' });
+    if (sec.extraModels) {
+      extras.push(...sec.extraModels.map((model) => ({ ...model, role: 'attachment' as const })));
+    }
     Object.assign(mergedAux, sec.auxFiles);
     if (sec.materialBindings) Object.assign(mergedMats, sec.materialBindings);
     (sec.vrcControls ?? []).forEach((c) => {
@@ -2086,46 +2093,119 @@ async function extractMergedUnityPackage(
   }
   filteredModels = uniqueModels;
 
+  const referencedModels = filteredModels.filter((model) =>
+    prefabInfo.referencedModelGuids.has(model.guid)
+  );
+  const canonicalMetaBoneCountByGuid = new Map<string, number>();
+  const packageNameAffinityByGuid = new Map<string, number>();
+  const modelRoleByGuid = new Map<string, UnityPackageModelRole>();
+  const getCanonicalMetaBoneCount = (model: (typeof filteredModels)[number]) => {
+    const cached = canonicalMetaBoneCountByGuid.get(model.guid);
+    if (cached !== undefined) return cached;
+    const names = fbxFileIdToNameByGuid.get(model.guid);
+    const canonical = new Set<string>();
+    names?.forEach((name) => {
+      const key = normalizeBoneKey(name);
+      if (isCanonicalHumanoidBoneKey(key)) canonical.add(key);
+    });
+    const count = canonical.size;
+    canonicalMetaBoneCountByGuid.set(model.guid, count);
+    return count;
+  };
+  const getPackageNameAffinity = (model: (typeof filteredModels)[number]) => {
+    const cached = packageNameAffinityByGuid.get(model.guid);
+    if (cached !== undefined) return cached;
+    const score = scorePackageAssetNameAffinity(packageFilename, model.name);
+    packageNameAffinityByGuid.set(model.guid, score);
+    return score;
+  };
+  const isAddonModelAsset = (model: (typeof filteredModels)[number]) =>
+    isAddonAssetPath(model.name) || isAddonAssetPath(model.pathname);
+  const isExplicitBodyModelAsset = (model: (typeof filteredModels)[number]) =>
+    isBaseBodyAssetPath(model.name) || isBaseBodyAssetPath(model.pathname);
+
+  // The prefab graph is a strong source for active accessories and sub-parts,
+  // but it is not allowed to veto a plausible body FBX outside that graph.
+  // Store roles now so alternate body candidates can be compared at runtime
+  // without accidentally being attached as a second character.
+  for (const model of filteredModels) {
+    const referenced = prefabInfo.referencedModelGuids.has(model.guid);
+    const addonName = isAddonModelAsset(model);
+    const bodyCandidate = isLikelyAvatarBodyCandidate({
+      packageName: packageFilename,
+      assetName: model.name,
+      referenced,
+      referenceCount: referencedModels.length,
+      canonicalHumanoidBoneCount: getCanonicalMetaBoneCount(model),
+      explicitBodyName: isExplicitBodyModelAsset(model),
+      addonName,
+    });
+    modelRoleByGuid.set(
+      model.guid,
+      bodyCandidate ? 'body-candidate' : 'attachment'
+    );
+  }
+
+  logDiagnostic('info', 'unitypackage', 'UnityPackage body candidate scoring', {
+    packageFilename,
+    candidates: filteredModels.map((model) => ({
+      name: model.name,
+      guid: model.guid,
+      referencedByPrefab: prefabInfo.referencedModelGuids.has(model.guid),
+      role: modelRoleByGuid.get(model.guid),
+      packageNameAffinity: Number(getPackageNameAffinity(model).toFixed(3)),
+      canonicalHumanoidMetaBoneCount: getCanonicalMetaBoneCount(model),
+      explicitBodyName: isExplicitBodyModelAsset(model),
+      addonName: isAddonModelAsset(model),
+    })),
+  });
+
   const dependencyFilter = filterModelsByPrefabDependencies(
     filteredModels,
-    prefabInfo.referencedModelGuids
+    prefabInfo.referencedModelGuids,
+    (model) => modelRoleByGuid.get(model.guid) === 'body-candidate'
   );
   const unreferencedModelAssetNames = dependencyFilter.excluded.map((model) => model.name);
   const usedPrefabDependencyGraph = dependencyFilter.usedDependencyGraph;
   filteredModels = dependencyFilter.included;
 
-  const pkgStem = normalizeMatKey(stripExt(packageFilename));
+  // Keep FBX references as a useful signal, but prefer package-name/body evidence
+  // over a reference-only advantage when choosing the default body.
   filteredModels.sort((a, b) => {
     if (a.format === 'vrm' && b.format !== 'vrm') return -1;
     if (b.format === 'vrm' && a.format !== 'vrm') return 1;
-    const aPrefab = prefabInfo.referencedModelGuids.has(a.guid) ? 1 : 0;
-    const bPrefab = prefabInfo.referencedModelGuids.has(b.guid) ? 1 : 0;
-    const aNorm = normalizeMatKey(a.name);
-    const bNorm = normalizeMatKey(b.name);
-    const aStemBoost = pkgStem && (aNorm === pkgStem || aNorm.includes(pkgStem)) ? 4 : 0;
-    const bStemBoost = pkgStem && (bNorm === pkgStem || bNorm.includes(pkgStem)) ? 4 : 0;
-    const aScore =
-      aPrefab * 90 +
-      aStemBoost * 2 +
-      (isBaseBodyAssetPath(a.name) ? 70 : isBaseBodyAssetPath(a.pathname) ? 45 : 0) -
-      (isAddonAssetPath(a.name) ? 65 : isAddonAssetPath(a.pathname) ? 45 : 0);
-    const bScore =
-      bPrefab * 90 +
-      bStemBoost * 2 +
-      (isBaseBodyAssetPath(b.name) ? 70 : isBaseBodyAssetPath(b.pathname) ? 45 : 0) -
-      (isAddonAssetPath(b.name) ? 65 : isAddonAssetPath(b.pathname) ? 45 : 0);
+
+    const scoreModel = (model: (typeof filteredModels)[number]) => {
+      const role = modelRoleByGuid.get(model.guid) ?? 'attachment';
+      const referenced = prefabInfo.referencedModelGuids.has(model.guid);
+      const explicitBody = isExplicitBodyModelAsset(model);
+      const addon = isAddonModelAsset(model);
+      return (
+        (role === 'body-candidate' ? 150 : 0) +
+        Math.round(getPackageNameAffinity(model) * 100) +
+        Math.min(30, getCanonicalMetaBoneCount(model) * 3) +
+        (referenced ? 18 : 0) +
+        (explicitBody ? 60 : 0) -
+        (addon ? 120 : 0)
+      );
+    };
+    const aScore = scoreModel(a);
+    const bScore = scoreModel(b);
     if (aScore !== bScore) return bScore - aScore;
     return b.bytes.byteLength - a.bytes.byteLength;
   });
 
-  // Keep all viable submodels here; loadAvatarFromRecord now removes secondary anatomical geometry that duplicates the selected primary.
   const primary = filteredModels[0];
+  if (!primary) {
+    throw new Error('UnityPackage import did not produce a viable avatar model asset.');
+  }
   const extraModels: ExtraSubModel[] = filteredModels
     .slice(1)
-    .map((m) => ({
-      name: m.name,
-      format: m.format,
-      data: m.bytes.slice().buffer,
+    .map((model) => ({
+      name: model.name,
+      format: model.format,
+      data: model.bytes.slice().buffer,
+      role: modelRoleByGuid.get(model.guid) ?? 'attachment',
     }));
 
   const countControls = (source: VrcExtractedControl['source']) =>
@@ -2177,7 +2257,11 @@ async function extractMergedUnityPackage(
   logDiagnostic('info', 'unitypackage', 'UnityPackage model assets selected', {
     packageFilename,
     viableModelCount: filteredModels.length,
-    selectionPolicy: usedPrefabDependencyGraph ? 'active-prefab-dependency-graph' : 'scored-fallback-no-model-references',
+    selectionPolicy: usedPrefabDependencyGraph
+      ? dependencyFilter.retainedUnreferenced.length > 0
+        ? 'active-prefab-dependency-graph+body-candidate-fallback'
+        : 'active-prefab-dependency-graph'
+      : 'scored-fallback-no-model-references',
     referencedModelGuidCount: prefabInfo.referencedModelGuids.size,
     excludedUnreferencedModelAssets: unreferencedModelAssetNames,
     primary: { name: primary.name, guid: primary.guid, format: primary.format, bytes: primary.bytes.byteLength },
@@ -2190,6 +2274,7 @@ async function extractMergedUnityPackage(
     format: primary.format,
     sourcePackage: packageFilename,
     primaryAssetName: primary.name,
+    primaryAssetRole: modelRoleByGuid.get(primary.guid) ?? 'body-candidate',
     unityPackageImportReport: importReport,
     data: primary.bytes.slice().buffer,
     extraModels,
@@ -2679,7 +2764,8 @@ function scoreHumanoidSkeleton(
   root: THREE.Group,
   vrm: VRM | null,
   partName = '',
-  isPreferredBase = false
+  isPreferredBase = false,
+  packageName = ''
 ): number {
   let meshCount = 0;
   let vertCount = 0;
@@ -2755,6 +2841,9 @@ function scoreHumanoidSkeleton(
   if (isNamedAddon) score -= 230;
   if (isFullBodyHeight) score += 45;
   if (isPreferredBase) score += 125;
+  // A filename match is useful when packages use opaque FBX names, but actual
+  // anatomical geometry and skeleton evidence remain the stronger signals.
+  score += Math.round(scorePackageAssetNameAffinity(packageName, partName) * 120);
   // A VRM is useful evidence, but must not automatically beat a better FBX body.
   if (vrm) score += 45;
   if (!hasBodyGeometry && wearableMeshVertCount > 0) score -= 55;
@@ -4224,20 +4313,24 @@ export async function loadAvatarFromRecord(
       vrm: VRM | null;
       format: ImportedModelFormat;
       score: number;
+      role: UnityPackageModelRole;
     }[] = [];
 
+    const packageIdentity = record.sourcePackage ?? record.name;
     const first = await parseSingleSubModel(record.format, record.data, manager, false);
     const firstPartName = record.primaryAssetName ?? record.name;
     const firstScore = scoreHumanoidSkeleton(
       first.root,
       first.vrm,
       firstPartName,
-      false
+      false,
+      packageIdentity
     );
     parsedParts.push({
       name: firstPartName,
       ...first,
       score: firstScore,
+      role: record.primaryAssetRole ?? 'body-candidate',
     });
 
     for (let i = 0; i < record.extraModels.length; i++) {
@@ -4254,13 +4347,21 @@ export async function loadAvatarFromRecord(
           subParsed.root,
           subParsed.vrm,
           sub.name,
-          false
+          false,
+          packageIdentity
         );
         if (subScore >= 0) {
           parsedParts.push({
             name: sub.name,
             ...subParsed,
             score: subScore,
+            role:
+              sub.role ??
+              (!isAddonAssetPath(sub.name) &&
+              (isBaseBodyAssetPath(sub.name) ||
+                scorePackageAssetNameAffinity(packageIdentity, sub.name) >= 0.65)
+                ? 'body-candidate'
+                : 'attachment'),
           });
         }
       } catch (error) {
@@ -4273,23 +4374,69 @@ export async function loadAvatarFromRecord(
       }
     }
 
-    // The package manifest already chose the primary asset from the active
-    // prefab dependency graph. Never replace it here based on mesh-name scores:
-    // accessory FBXs can contain more canonical bone names than the actual body.
-    // Scores are still retained for diagnostics and for filtering secondary parts.
-    const primaryPart = parsedParts[0];
-    const secondaryParts = parsedParts.slice(1).filter((part) => part.score >= 0);
-    const orderedParts = primaryPart ? [primaryPart, ...secondaryParts] : parsedParts;
-    const primPart = orderedParts[0];
+    // Compare body candidates using parsed mesh anatomy, humanoid skeleton
+    // completeness and package-name affinity. Never attach losing body candidates
+    // as secondary geometry; only genuine add-ons are assembled onto the winner.
+    const bodyCandidates = parsedParts
+      .filter((part) => part.role === 'body-candidate' && part.score >= 0)
+      .sort((a, b) => b.score - a.score);
+    const manifestPrimary = parsedParts.find(
+      (part) => part.name === (record.primaryAssetName ?? record.name)
+    );
+    const manifestNameAffinity = manifestPrimary
+      ? scorePackageAssetNameAffinity(packageIdentity, manifestPrimary.name)
+      : 0;
+    // A strong package/FBX name match is a deliberate import-time body signal.
+    // Preserve it rather than allowing a differently named full-rig FBX to win
+    // merely because it carries more bones or mesh vertices.
+    const primPart =
+      manifestPrimary &&
+      manifestPrimary.score >= 0 &&
+      manifestNameAffinity >= 0.65
+        ? manifestPrimary
+        : bodyCandidates[0] ?? manifestPrimary ?? parsedParts[0];
     if (!primPart) {
       throw new Error('UnityPackage import did not produce a parseable primary avatar asset.');
     }
-    logDiagnostic('info', 'model-load', 'UnityPackage primary avatar preserved from package manifest', {
+    const alternateBodyCandidates = bodyCandidates.filter(
+      (part) => part !== primPart
+    );
+    const attachmentParts = parsedParts.filter(
+      (part) =>
+        part !== primPart &&
+        part.role === 'attachment' &&
+        part.score >= 0
+    );
+    const orderedParts = [primPart, ...attachmentParts];
+
+    logDiagnostic('info', 'model-load', 'UnityPackage primary avatar selected from body candidates', {
       modelId: record.id,
-      selectedPrimary: { name: primPart.name, score: primPart.score, format: primPart.format },
-      primaryWasPreserved: true,
-      secondaryParts: orderedParts.slice(1).map((part) => ({ name: part.name, score: part.score, format: part.format })),
-      selectionPolicy: 'prefab-dependency-order',
+      selectedPrimary: {
+        name: primPart.name,
+        score: primPart.score,
+        format: primPart.format,
+      },
+      primaryWasPreserved: primPart === parsedParts[0],
+      bodyCandidateScores: bodyCandidates.map((part) => ({
+        name: part.name,
+        score: part.score,
+        packageNameAffinity: Number(
+          scorePackageAssetNameAffinity(packageIdentity, part.name).toFixed(3)
+        ),
+      })),
+      alternateBodyCandidatesNotAttached: alternateBodyCandidates.map((part) => ({
+        name: part.name,
+        score: part.score,
+      })),
+      secondaryAddOns: attachmentParts.map((part) => ({
+        name: part.name,
+        score: part.score,
+      })),
+      manifestNameAffinity: Number(manifestNameAffinity.toFixed(3)),
+      selectionPolicy:
+        manifestPrimary && manifestPrimary === primPart && manifestNameAffinity >= 0.65
+          ? 'strong-package-name-match'
+          : 'anatomical-body-candidate-score',
     });
     innerRoot = primPart.root;
     vrm = primPart.vrm;
