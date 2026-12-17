@@ -179,17 +179,23 @@ function parseMenuPath(path: string): { label: string; folderHint?: string } {
 
 function parseFullControllerMenuRoots(data: string): Array<{ guid: string; prefix: string }> {
   const menuRefs = Array.from(
-    data.matchAll(/menu:\s*\{[^}]*guid:\s*([a-fA-F0-9]{32})[^}]*\}/g)
+    data.matchAll(/^\s*-\s*menu:\s*\{[^}]*guid:\s*([a-fA-F0-9]{32})[^}]*\}/gm)
   );
   const roots: Array<{ guid: string; prefix: string }> = [];
   for (let i = 0; i < menuRefs.length; i++) {
     const current = menuRefs[i];
     const start = current.index ?? 0;
-    const end = i + 1 < menuRefs.length ? (menuRefs[i + 1].index ?? data.length) : data.length;
+    const end = i + 1 < menuRefs.length
+      ? (menuRefs[i + 1].index ?? data.length)
+      : data.length;
     const entry = data.slice(start, end);
     roots.push({
       guid: current[1].toLowerCase(),
-      prefix: (readScalar(entry, 'prefix') ?? '').split('/').map((part) => part.trim()).filter(Boolean).join(' / '),
+      prefix: (readScalar(entry, 'prefix') ?? '')
+        .split('/')
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .join(' / '),
     });
   }
   return roots;
