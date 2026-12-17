@@ -4768,6 +4768,51 @@ export async function loadAvatarFromRecord(
 
       if (resolvedTargets.length === 0) continue;
 
+      // VRCFury stores the enabled state as a set of actions. Apply its serialized
+      // default state before the unified outfit-overlap pass so the preview matches
+      // the avatar's authored default instead of exposing every object as enabled.
+      if (ctrl.source === 'vrcfury') {
+        const defaultAmount = ctrl.supportsSlider
+          ? Math.max(0, Math.min(1, ctrl.defaultValue))
+          : ctrl.defaultValue > 0.02 ? 1 : 0;
+        for (const target of resolvedTargets) {
+          const amount = ctrl.supportsSlider
+            ? defaultAmount
+            : defaultAmount > 0.02 ? 1 : 0;
+          if (target.type === 'mesh') {
+            const value = ctrl.supportsSlider
+              ? THREE.MathUtils.lerp(target.offValue, target.onValue, amount)
+              : amount > 0.02 ? target.onValue : target.offValue;
+            const visible = value > 0.5;
+            meshesById.get(`mesh:${target.targetName}`)?.forEach((mesh) => {
+              mesh.visible = visible;
+            });
+            const normalizedName = normalizeMatKey(target.targetName);
+            if (visible) {
+              activeSet.add(normalizedName);
+              hiddenSet.delete(normalizedName);
+            } else {
+              activeSet.delete(normalizedName);
+              hiddenSet.add(normalizedName);
+            }
+          } else {
+            const value = ctrl.supportsSlider
+              ? THREE.MathUtils.lerp(target.offValue, target.onValue, amount)
+              : amount > 0.02 ? target.onValue : target.offValue;
+            const shapeBindings = blendshapesById.get(`bs:${target.targetName}`);
+            if (shapeBindings?.length) {
+              shapeBindings.forEach((binding) => {
+                if (binding.mesh.morphTargetInfluences) {
+                  binding.mesh.morphTargetInfluences[binding.index] = value;
+                }
+              });
+            } else {
+              vrm?.expressionManager?.setValue(target.targetName, value);
+            }
+          }
+        }
+      }
+
       const firstT = resolvedTargets[0];
       if (firstT.type === 'mesh') {
         const allCore = resolvedTargets.every((t) => isCoreAnatomicalMesh(t.targetName));
@@ -4800,18 +4845,31 @@ export async function loadAvatarFromRecord(
   for (const { ctrl, resolvedTargets } of pendingVrcControls) {
     let initVal = ctrl.defaultValue;
     const firstT = resolvedTargets[0];
-    if (firstT.type === 'mesh') {
+    if (ctrl.source !== 'vrcfury' && firstT.type === 'mesh') {
       const mList = meshesById.get(`mesh:${firstT.targetName}`);
       if (mList && mList.length > 0) {
-        initVal = mList[0].visible === (firstT.onValue > 0.5) ? 1 : 0;
+        const actualValue = mList[0].visible ? 1 : 0;
+        if (ctrl.supportsSlider) {
+          const span = firstT.onValue - firstT.offValue;
+          initVal = Math.abs(span) > 0.0001
+            ? Math.max(0, Math.min(1, (actualValue - firstT.offValue) / span))
+            : ctrl.defaultValue;
+        } else {
+          initVal = Math.abs(actualValue - firstT.onValue) < Math.abs(actualValue - firstT.offValue) ? 1 : 0;
+        }
       }
-    } else {
+    } else if (ctrl.source !== 'vrcfury' && firstT.type === 'blendshape') {
       const bList = blendshapesById.get(`bs:${firstT.targetName}`);
       if (bList && bList.length > 0 && bList[0].mesh.morphTargetInfluences) {
-        initVal = Math.max(
-          0,
-          Math.min(1, bList[0].mesh.morphTargetInfluences[bList[0].index] ?? 0)
-        );
+        const actualValue = bList[0].mesh.morphTargetInfluences[bList[0].index] ?? 0;
+        if (ctrl.supportsSlider) {
+          const span = firstT.onValue - firstT.offValue;
+          initVal = Math.abs(span) > 0.0001
+            ? Math.max(0, Math.min(1, (actualValue - firstT.offValue) / span))
+            : ctrl.defaultValue;
+        } else {
+          initVal = Math.abs(actualValue - firstT.onValue) < Math.abs(actualValue - firstT.offValue) ? 1 : 0;
+        }
       }
     }
 
@@ -4825,6 +4883,10 @@ export async function loadAvatarFromRecord(
       value: initVal,
       supportsSlider: ctrl.supportsSlider,
       vrcTargets: resolvedTargets,
+      folderHint: ctrl.folderHint,
+      defaultValue: ctrl.defaultValue,
+      exclusiveTags: ctrl.exclusiveTags,
+      exclusiveOffState: ctrl.exclusiveOffState,
     });
   }
 
@@ -4845,6 +4907,7 @@ export async function loadAvatarFromRecord(
       active: visible,
       value: visible ? 1 : 0,
       supportsSlider: false,
+      defaultValue: visible ? 1 : 0,
     });
   });
 
@@ -4863,6 +4926,7 @@ export async function loadAvatarFromRecord(
         active: v > 0.02,
         value: v,
         supportsSlider: true,
+        defaultValue: v,
       });
     });
   }
