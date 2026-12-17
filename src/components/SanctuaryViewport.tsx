@@ -989,7 +989,7 @@ export const SanctuaryViewport = forwardRef<
             if (/^(?:off|hide|remove|no\s)/i.test(it.label)) return;
             if (it.vrcTargets?.[0]?.type === 'mesh' && it.vrcTargets[0].onValue === 0) return;
           }
-          applyToggleNumericValue(inst, it, active ? 1 : 0);
+          applyToggleWithExclusivity(inst, it, active ? 1 : 0);
         });
         saveModelTogglePreset(inst.modelId, inst.toggles);
         refreshVrMenu();
