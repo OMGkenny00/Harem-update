@@ -12,7 +12,7 @@ function leafBoneName(rawName: string): string {
  */
 export function getHumanoidBoneSide(rawName: string): HumanoidBoneSide | null {
   const name = leafBoneName(rawName);
-  if (
+  const left =
     name.startsWith('left') ||
     name.startsWith('j_bip_l_') ||
     name.startsWith('j_adj_l_') ||
@@ -20,12 +20,9 @@ export function getHumanoidBoneSide(rawName: string): HumanoidBoneSide | null {
     name.startsWith('l-') ||
     name.startsWith('l.') ||
     /(?:^|[._\s-])left(?:$|[._\s-])/.test(name) ||
-    /(?:^|[._\s-])l$/.test(name) ||
-    name.includes('左')
-  ) {
-    return 'left';
-  }
-  if (
+    /(?:^|[._\s-])l(?:$|[._\s-])/.test(name) ||
+    name.includes('左');
+  const right =
     name.startsWith('right') ||
     name.startsWith('j_bip_r_') ||
     name.startsWith('j_adj_r_') ||
@@ -33,26 +30,39 @@ export function getHumanoidBoneSide(rawName: string): HumanoidBoneSide | null {
     name.startsWith('r-') ||
     name.startsWith('r.') ||
     /(?:^|[._\s-])right(?:$|[._\s-])/.test(name) ||
-    /(?:^|[._\s-])r$/.test(name) ||
-    name.includes('右')
-  ) {
-    return 'right';
-  }
-  return null;
+    /(?:^|[._\s-])r(?:$|[._\s-])/.test(name) ||
+    name.includes('右');
+
+  // A name that somehow encodes both sides is ambiguous and must not be used.
+  if (left === right) return null;
+  return left ? 'left' : 'right';
 }
 
-/** Remove side and rig prefixes so names like Left_elbow and j_bip_l_elbow
- * normalize to the same semantic token ("elbow").
+/**
+ * Normalize a bone label after stripping common rig and side prefixes.
+ * Examples: "Left_elbow" -> "elbow", "j_bip_r_UpperArm" -> "upperarm",
+ * and "Bip001 L ForeArm" -> "forearm".
  */
 export function normalizeHumanoidBoneLabel(rawName: string): string {
-  return leafBoneName(rawName)
+  let name = leafBoneName(rawName)
     .replace(/^j_bip_[lr]_?/, '')
     .replace(/^j_adj_[lr]_?/, '')
     .replace(/^mixamorig[:_]?/, '')
     .replace(/^bip\d+[._\s-]*/, '')
-    .replace(/^(?:left|right)/, '')
+    .replace(/^(?:left|right)[._\s-]*/, '')
     .replace(/^(?:l|r)[._\s-]+/, '')
-    .replace(/[._\s-]+(?:l|r)$/, '')
-    .replace(/[._\s-]+/g, '')
+    .replace(/^(?:l|r)(?=[a-z])/, '')
+    .replace(/[._\s-]+(?:left|right|l|r)$/, '')
+    .replace(/[._\s-]+/g, '');
+
+  return name
+    .replace(/左|右/g, '')
+    .replace(/(?:足首|足くび)/g, 'ankle')
+    .replace(/(?:ひじ|肘)/g, 'elbow')
+    .replace(/肩/g, 'shoulder')
+    .replace(/腕/g, 'arm')
+    .replace(/手首/g, 'wrist')
+    .replace(/手/g, 'hand')
+    .replace(/(?:膝|ひざ)/g, 'knee')
     .toLowerCase();
 }
