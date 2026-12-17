@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   CheckSquare,
   FolderUp,
+  FileDown,
   Glasses,
   Layers,
   Loader2,
@@ -22,6 +23,7 @@ import {
   listStoredModels,
   mergeStoredModels,
 } from './engine/modelStorage';
+import { downloadDiagnosticsBundle, logDiagnostic } from './engine/diagnostics';
 import {
   ImportedModelSummary,
   INITIAL_ROOM_STATE,
@@ -59,6 +61,7 @@ export default function App() {
 
   const refreshLibrary = useCallback(async () => {
     const list = await listStoredModels();
+    logDiagnostic('info', 'library', 'Avatar library refreshed', { modelCount: list.length });
     setLibrary(list);
     setReadyIds((prev) => {
       const next: Record<string, boolean> = {};
@@ -85,12 +88,19 @@ export default function App() {
     setErrorNotice(null);
     setStatusNotice('Unpacking files...');
     setStatusProgress(6);
+    logDiagnostic('info', 'import', 'Model import started', {
+      files: Array.from(files).map((file) => ({ name: file.name, size: file.size, type: file.type })),
+    });
     try {
       const added = await importModelFiles(files, (msg, pct) => {
         setStatusNotice(msg);
         if (pct !== undefined) {
           setStatusProgress(Math.min(98, Math.round(pct)));
         }
+      });
+      logDiagnostic('info', 'import', 'Model import completed', {
+        importedCount: added.length,
+        importedModels: added.map((item) => ({ id: item.id, name: item.name, format: item.format })),
       });
       if (added.length === 0) {
         setErrorNotice(
@@ -100,7 +110,8 @@ export default function App() {
         setStatusProgress(100);
         await refreshLibrary();
       }
-    } catch {
+    } catch (error) {
+      logDiagnostic('error', 'import', 'Model import failed', { error });
       setErrorNotice(
         'Could not read that file. Supported formats: .vrm, .unitypackage, .glb, .gltf, .fbx.'
       );
@@ -113,6 +124,7 @@ export default function App() {
   };
 
   const handleDeleteModel = async (id: string) => {
+    logDiagnostic('info', 'library', 'Stored model deleted', { modelId: id });
     await deleteStoredModel(id);
     setSelectedForMerge((prev) => prev.filter((x) => x !== id));
     setReadyIds((prev) => {
@@ -135,12 +147,19 @@ export default function App() {
     setErrorNotice(null);
     setStatusNotice('Merging models...');
     setStatusProgress(45);
+    logDiagnostic('info', 'merge', 'Manual model merge started', { modelIds: selectedForMerge });
     try {
-      await mergeStoredModels(selectedForMerge);
+      const merged = await mergeStoredModels(selectedForMerge);
+      logDiagnostic('info', 'merge', 'Manual model merge completed', {
+        mergedModelId: merged?.id,
+        mergedName: merged?.name,
+        mergedPartCount: 1 + (merged?.extraModels?.length ?? 0),
+      });
       setSelectedForMerge([]);
       setStatusProgress(100);
       await refreshLibrary();
-    } catch {
+    } catch (error) {
+      logDiagnostic('error', 'merge', 'Manual model merge failed', { modelIds: selectedForMerge, error });
       setErrorNotice('Could not merge the selected models.');
     } finally {
       setImporting(false);
@@ -154,6 +173,7 @@ export default function App() {
     setErrorNotice(null);
     startCancelRef.current = false;
     const mode = useMixedReality ? 'ar' : 'vr';
+    logDiagnostic('info', 'xr', 'VR session preparation requested', { mode, modelIds: library.map((item) => item.id) });
 
     setAwaitingGesture(false);
     setStartLoading(true);
@@ -196,6 +216,7 @@ export default function App() {
     );
 
     const res = await viewportRef.current?.startVrSession(mode);
+    logDiagnostic(res === 'failed' ? 'error' : 'info', 'xr', 'VR session start result', { mode, result: res });
     if (res === 'started') {
       setStartLoading(false);
       setAwaitingGesture(false);
@@ -219,6 +240,7 @@ export default function App() {
 
   const handleStartPreview = async () => {
     if (startLoading || importing) return;
+    logDiagnostic('info', 'xr', 'Desktop preview requested', { modelIds: library.map((item) => item.id) });
     setErrorNotice(null);
     startCancelRef.current = false;
 
@@ -269,6 +291,24 @@ export default function App() {
     }
   };
 
+  const handleExportDiagnostics = async () => {
+    try {
+      const summary = await downloadDiagnosticsBundle();
+      setStatusNotice(
+        `Exported ${summary.eventCount} diagnostic events from ${summary.sessionCount} session(s).`
+      );
+      setStatusProgress(100);
+      logDiagnostic('info', 'diagnostics', 'Diagnostic bundle exported', summary);
+      window.setTimeout(() => {
+        setStatusNotice(null);
+        setStatusProgress(0);
+      }, 4500);
+    } catch (error) {
+      logDiagnostic('error', 'diagnostics', 'Diagnostic export failed', { error });
+      setErrorNotice('Could not export diagnostics. Check browser storage permissions.');
+    }
+  };
+
   const handleCancelStart = () => {
     startCancelRef.current = true;
     setStartLoading(false);
@@ -285,8 +325,14 @@ export default function App() {
         room={room}
         onRoomChange={setRoom}
         onTriggerImport={() => fileInputRef.current?.click()}
-        onXrStatusChange={setXrStatus}
-        onErrorNotice={setErrorNotice}
+        onXrStatusChange={(status) => {
+          setXrStatus(status);
+          logDiagnostic('info', 'xr', 'WebXR support status changed', status);
+        }}
+        onErrorNotice={(message) => {
+          setErrorNotice(message);
+          if (message) logDiagnostic('error', 'viewport', 'Viewport reported an error', { message });
+        }}
       />
 
       <input
@@ -460,6 +506,16 @@ export default function App() {
                   Avatar Library ({library.length})
                 </span>
                 <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={importing}
+                    onClick={() => void handleExportDiagnostics()}
+                    title="Download recent game-session diagnostics as JSON"
+                    className="inline-flex items-center gap-1 rounded-lg bg-white/10 hover:bg-white/15 disabled:opacity-50 px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition-colors cursor-pointer"
+                  >
+                    <FileDown className="w-3.5 h-3.5" />
+                    <span>Logs</span>
+                  </button>
                   {selectedForMerge.length >= 2 && (
                     <button
                       type="button"

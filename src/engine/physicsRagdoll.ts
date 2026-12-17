@@ -1,6 +1,7 @@
 import { VRM, VRMHumanBoneName } from '@pixiv/three-vrm';
 import * as CANNON from 'cannon-es';
 import * as THREE from 'three';
+import { logDiagnostic } from './diagnostics';
 import {
   CharacterPhysicsMode,
   GrabBehavior,
@@ -400,6 +401,8 @@ const CLOTH_COLLIDE_KEYS: readonly RagdollPartKey[] = [
   'rightShin',
 ];
 const _clothRootVel = new THREE.Vector3();
+const _lastGroundCorrectionLogAt = new Map<string, number>();
+const _lastJointCorrectionLogAt = new Map<string, number>();
 const _torsoDeltaQ = new THREE.Quaternion();
 const _torsoFwdW = new THREE.Vector3();
 const _torsoUpW = new THREE.Vector3();
@@ -1907,17 +1910,19 @@ export class SanctuaryPhysicsWorld {
 
     const torsoAxis = dirOr(rTorsoJoint, rHead, new THREE.Vector3(0, 1, 0));
     const bodies: Record<RagdollPartKey, CANNON.Body> = {
-      pelvis: makeCapsuleBody('pelvis', 14, pPelvis, 0.080, avatarRight, 0.032),
-      torso: makeCapsuleBody('torso', 18, pTorsoMid, 0.092, torsoAxis, torsoSpan * 0.30),
-      head: makeCapsuleBody('head', 5, pHeadCenter, 0.092),
-      leftUpperArm: makeCapsuleBody('leftUpperArm', 2.5, pArmLMid, 0.036, restArmDirL, armSpanL * 0.34),
-      leftLowerArm: makeCapsuleBody('leftLowerArm', 1.8, pForearmLMid, 0.030, restForearmDirL, forearmSpanL * 0.42),
-      rightUpperArm: makeCapsuleBody('rightUpperArm', 2.5, pArmRMid, 0.036, restArmDirR, armSpanR * 0.34),
-      rightLowerArm: makeCapsuleBody('rightLowerArm', 1.8, pForearmRMid, 0.030, restForearmDirR, forearmSpanR * 0.42),
-      leftThigh: makeCapsuleBody('leftThigh', 5.5, pThighLMid, 0.048, restThighDirL, thighSpanL * 0.36),
-      leftShin: makeCapsuleBody('leftShin', 3.5, pShinLMid, 0.038, restShinDirL, shinSpanL * 0.42),
-      rightThigh: makeCapsuleBody('rightThigh', 5.5, pThighRMid, 0.048, restThighDirR, thighSpanR * 0.36),
-      rightShin: makeCapsuleBody('rightShin', 3.5, pShinRMid, 0.038, restShinDirR, shinSpanR * 0.42),
+      // Physical radii now track the rendered ragdoll proxy capsules (about 92% of proxy size),
+      // reducing the visible gap between the mesh surface and the actual floor support.
+      pelvis: makeCapsuleBody('pelvis', 14, pPelvis, 0.106, avatarRight, 0.032),
+      torso: makeCapsuleBody('torso', 18, pTorsoMid, 0.115, torsoAxis, torsoSpan * 0.30),
+      head: makeCapsuleBody('head', 5, pHeadCenter, 0.106),
+      leftUpperArm: makeCapsuleBody('leftUpperArm', 2.5, pArmLMid, 0.048, restArmDirL, armSpanL * 0.34),
+      leftLowerArm: makeCapsuleBody('leftLowerArm', 1.8, pForearmLMid, 0.041, restForearmDirL, forearmSpanL * 0.42),
+      rightUpperArm: makeCapsuleBody('rightUpperArm', 2.5, pArmRMid, 0.048, restArmDirR, armSpanR * 0.34),
+      rightLowerArm: makeCapsuleBody('rightLowerArm', 1.8, pForearmRMid, 0.041, restForearmDirR, forearmSpanR * 0.42),
+      leftThigh: makeCapsuleBody('leftThigh', 5.5, pThighLMid, 0.066, restThighDirL, thighSpanL * 0.36),
+      leftShin: makeCapsuleBody('leftShin', 3.5, pShinLMid, 0.053, restShinDirL, shinSpanL * 0.42),
+      rightThigh: makeCapsuleBody('rightThigh', 5.5, pThighRMid, 0.066, restThighDirR, thighSpanR * 0.36),
+      rightShin: makeCapsuleBody('rightShin', 3.5, pShinRMid, 0.053, restShinDirR, shinSpanR * 0.42),
     };
 
     const constraints: CANNON.PointToPointConstraint[] = [];
@@ -2221,23 +2226,23 @@ export class SanctuaryPhysicsWorld {
     const armLUpPos = armLBasis.s.dot(upVec) > 0;
     const armAngleDownL = Math.acos(THREE.MathUtils.clamp(-restArmDirL.y, -1, 1));
     const armLInMax = THREE.MathUtils.clamp(armAngleDownL + 0.14, 0.42, 1.62);
-    const armLUpMax = THREE.MathUtils.lerp(1.65, 2.15, THREE.MathUtils.clamp(-restArmDirL.y, 0, 0.85));
+    const armLUpMax = THREE.MathUtils.lerp(1.35, 1.72, THREE.MathUtils.clamp(-restArmDirL.y, 0, 0.85));
 
     const armRBasis = makeLimitBasis(restArmDirR, avatarForward);
     const armRUpPos = armRBasis.s.dot(upVec) > 0;
     const armAngleDownR = Math.acos(THREE.MathUtils.clamp(-restArmDirR.y, -1, 1));
     const armRInMax = THREE.MathUtils.clamp(armAngleDownR + 0.14, 0.42, 1.62);
-    const armRUpMax = THREE.MathUtils.lerp(1.65, 2.15, THREE.MathUtils.clamp(-restArmDirR.y, 0, 0.85));
+    const armRUpMax = THREE.MathUtils.lerp(1.35, 1.72, THREE.MathUtils.clamp(-restArmDirR.y, 0, 0.85));
 
     const jointLimits = [
       // pelvis -> torso
       makeJointLimit(metaTorso, 'pelvis', 'torso', torsoAxis, avatarForward, {
-        twistMin: -0.38,
-        twistMax: 0.38,
-        flexMin: -0.34, // gentle back arch max ~19 deg
-        flexMax: 0.62,  // forward bend max ~35 deg (stops spine jackknifing onto thighs)
-        sideMin: -0.34,
-        sideMax: 0.34,
+        twistMin: -0.52,
+        twistMax: 0.52,
+        flexMin: -0.72, // allow lying back without allowing extreme spinal folding
+        flexMax: 0.88,
+        sideMin: -0.55,
+        sideMax: 0.55,
         isHinge: false,
       }),
       // torso -> head
@@ -2252,119 +2257,88 @@ export class SanctuaryPhysicsWorld {
       }),
       // torso -> leftUpperArm
       makeJointLimit(metaLUA, 'torso', 'leftUpperArm', restArmDirL, avatarForward, {
-        twistMin: -0.95,
-        twistMax: 0.95,
-        flexMin: -0.52,
-        flexMax: 1.75,
+        twistMin: -0.62,
+        twistMax: 0.62,
+        flexMin: -0.40,
+        flexMax: 1.55,
         sideMin: armLUpPos ? -armLInMax : -armLUpMax,
         sideMax: armLUpPos ? armLUpMax : armLInMax,
         isHinge: false,
       }),
       // leftUpperArm -> leftLowerArm (elbow hinge)
       makeJointLimit(metaLLA, 'leftUpperArm', 'leftLowerArm', restForearmDirL, elbowFlexHint, {
-        twistMin: -0.38,
-        twistMax: 0.38,
-        flexMin: -0.04,
-        flexMax: 2.28,
-        sideMin: -0.07,
-        sideMax: 0.07,
+        twistMin: -0.16,
+        twistMax: 0.16,
+        flexMin: -0.02,
+        flexMax: 2.08,
+        sideMin: -0.06,
+        sideMax: 0.06,
         isHinge: true,
       }),
       // torso -> rightUpperArm
       makeJointLimit(metaRUA, 'torso', 'rightUpperArm', restArmDirR, avatarForward, {
-        twistMin: -0.95,
-        twistMax: 0.95,
-        flexMin: -0.52,
-        flexMax: 1.75,
+        twistMin: -0.62,
+        twistMax: 0.62,
+        flexMin: -0.40,
+        flexMax: 1.55,
         sideMin: armRUpPos ? -armRInMax : -armRUpMax,
         sideMax: armRUpPos ? armRUpMax : armRInMax,
         isHinge: false,
       }),
       // rightUpperArm -> rightLowerArm (elbow hinge)
       makeJointLimit(metaRLA, 'rightUpperArm', 'rightLowerArm', restForearmDirR, elbowFlexHint, {
-        twistMin: -0.38,
-        twistMax: 0.38,
-        flexMin: -0.04,
-        flexMax: 2.28,
-        sideMin: -0.07,
-        sideMax: 0.07,
+        twistMin: -0.16,
+        twistMax: 0.16,
+        flexMin: -0.02,
+        flexMax: 2.08,
+        sideMin: -0.06,
+        sideMax: 0.06,
         isHinge: true,
       }),
       // pelvis -> leftThigh
       makeJointLimit(metaLThigh, 'pelvis', 'leftThigh', restThighDirL, avatarForward, {
-        twistMin: -0.38,
-        twistMax: 0.38,
-        flexMin: -0.35, // leg backward extension max ~20 deg
-        flexMax: 1.72,  // hip flexion forward max ~98 deg (stops legs folding into chest)
-        sideMin: hipLOutPos ? -0.20 : -0.96,
-        sideMax: hipLOutPos ? 0.96 : 0.20,
+        twistMin: -0.44,
+        twistMax: 0.44,
+        flexMin: -0.48,
+        flexMax: 1.95,
+        sideMin: hipLOutPos ? -0.18 : -0.82,
+        sideMax: hipLOutPos ? 0.82 : 0.18,
         isHinge: false,
       }),
       // leftThigh -> leftShin (knee hinge)
       makeJointLimit(metaLShin, 'leftThigh', 'leftShin', restShinDirL, negFwd, {
         twistMin: -0.12,
         twistMax: 0.12,
-        flexMin: -0.04,
-        flexMax: 2.25,
-        sideMin: -0.06,
-        sideMax: 0.06,
+        flexMin: -0.02,
+        flexMax: 2.12,
+        sideMin: -0.10,
+        sideMax: 0.10,
         isHinge: true,
       }),
       // pelvis -> rightThigh
       makeJointLimit(metaRThigh, 'pelvis', 'rightThigh', restThighDirR, avatarForward, {
-        twistMin: -0.38,
-        twistMax: 0.38,
-        flexMin: -0.35,
-        flexMax: 1.72,
-        sideMin: hipROutPos ? -0.20 : -0.96,
-        sideMax: hipROutPos ? 0.96 : 0.20,
+        twistMin: -0.44,
+        twistMax: 0.44,
+        flexMin: -0.48,
+        flexMax: 1.95,
+        sideMin: hipROutPos ? -0.18 : -0.82,
+        sideMax: hipROutPos ? 0.82 : 0.18,
         isHinge: false,
       }),
       // rightThigh -> rightShin (knee hinge)
       makeJointLimit(metaRShin, 'rightThigh', 'rightShin', restShinDirR, negFwd, {
         twistMin: -0.12,
         twistMax: 0.12,
-        flexMin: -0.04,
-        flexMax: 2.25,
-        sideMin: -0.06,
-        sideMax: 0.06,
+        flexMin: -0.02,
+        flexMax: 2.12,
+        sideMin: -0.10,
+        sideMax: 0.10,
         isHinge: true,
       }),
     ].filter((x): x is JointAngularLimit => x !== null);
 
-    // Sleep mode needs enough range to let gravity lay the avatar on its back or side.
-    // These are safety limits, not pose targets: gravity and collisions still determine
-    // the final resting pose.
-    for (const limit of jointLimits) {
-      if (limit.partA === 'pelvis' && limit.partB === 'torso') {
-        limit.twistMin = -0.78;
-        limit.twistMax = 0.78;
-        limit.flexMin = -0.92;
-        limit.flexMax = 1.08;
-        limit.sideMin = -0.72;
-        limit.sideMax = 0.72;
-      } else if (
-        limit.partA === 'pelvis' &&
-        (limit.partB === 'leftThigh' || limit.partB === 'rightThigh')
-      ) {
-        limit.twistMin = -0.62;
-        limit.twistMax = 0.62;
-        limit.flexMin = -1.08;
-        limit.flexMax = 2.28;
-        limit.sideMin = -1.08;
-        limit.sideMax = 1.08;
-      } else if (
-        (limit.partA === 'leftThigh' && limit.partB === 'leftShin') ||
-        (limit.partA === 'rightThigh' && limit.partB === 'rightShin')
-      ) {
-        limit.twistMin = -0.30;
-        limit.twistMax = 0.30;
-        limit.flexMin = -0.28;
-        limit.flexMax = 2.58;
-        limit.sideMin = -0.24;
-        limit.sideMax = 0.24;
-      }
-    }
+    // Joint limits remain anatomical in sleep mode; the root/move ring rotates the whole body,
+    // while individual shoulders, elbows, hips and knees keep bounded relative motion.
 
     // Smooth anatomical Capsule/Sphere proxies (zero big rectangular boxes!)
     const colliderProxyGroup = new THREE.Group();
@@ -2833,6 +2807,20 @@ export class SanctuaryPhysicsWorld {
     }
 
     this.applySleepCollapseRelaxation(inst);
+    logDiagnostic('info', 'ragdoll', 'Sleep ragdoll initialized', {
+      instanceId: inst.instanceId,
+      modelId: inst.modelId,
+      modelName: inst.name,
+      jointLimitCount: inst.jointLimits.length,
+      jointLimits: inst.jointLimits.map((limit) => ({
+        joint: `${limit.partA}->${limit.partB}`,
+        hinge: limit.isHinge,
+        twist: [Number(limit.twistMin.toFixed(2)), Number(limit.twistMax.toFixed(2))],
+        flex: [Number(limit.flexMin.toFixed(2)), Number(limit.flexMax.toFixed(2))],
+        side: [Number(limit.sideMin.toFixed(2)), Number(limit.sideMax.toFixed(2))],
+      })),
+      colliderRadii: Object.fromEntries(ALL_PART_KEYS.map((key) => [key, inst.baseBodyShapes[key].radius])),
+    });
     return inst;
   }
 
@@ -2860,7 +2848,6 @@ export class SanctuaryPhysicsWorld {
       ['rightThigh', inst.bones.rightUpperLeg],
       ['rightShin', inst.bones.rightLowerLeg],
     ];
-    let minY = Infinity;
     for (let i = 0; i < partBoneMap.length; i++) {
       const [pk, bone] = partBoneMap[i];
       const b = inst.bodies[pk];
@@ -2877,19 +2864,73 @@ export class SanctuaryPhysicsWorld {
         b.position.set(_tmpVec.x + _tmpVecB.x, _tmpVec.y + _tmpVecB.y, _tmpVec.z + _tmpVecB.z);
         b.quaternion.set(_tmpDeltaQuat.x, _tmpDeltaQuat.y, _tmpDeltaQuat.z, _tmpDeltaQuat.w);
       }
-      const bottomY = b.position.y - inst.partCapsuleRadius[pk] * inst.scale;
-      if (bottomY < minY) minY = bottomY;
     }
-    const surfY = this.getSurfaceHeightUnder(
-      inst.bodies.pelvis.position.x,
-      Math.max(inst.bodies.pelvis.position.y + 0.35, 1.0),
-      inst.bodies.pelvis.position.z
-    );
-    const minClearance = surfY + 0.03 * inst.scale;
-    if (minY < minClearance) {
-      const lift = minClearance - minY;
-      for (let i = 0; i < ALL_PART_KEYS.length; i++) {
-        inst.bodies[ALL_PART_KEYS[i]].position.y += lift;
+    for (let i = 0; i < ALL_PART_KEYS.length; i++) {
+      const key = ALL_PART_KEYS[i];
+      this.clampRagdollBodyToSurface(inst, key, inst.bodies[key]);
+    }
+  }
+
+  private clampRagdollBodyToSurface(
+    inst: PhysicsCharacterInstance,
+    partKey: RagdollPartKey,
+    body: CANNON.Body
+  ): void {
+    const shapeData = inst.baseBodyShapes[partKey];
+    if (!shapeData) return;
+    const scaledRadius = shapeData.radius * inst.scale;
+    const supportGap = Math.max(0.012, 0.006 * inst.scale);
+    let requiredCenterY = scaledRadius + supportGap;
+    const queryY = Math.max(3.5, body.position.y + scaledRadius + 0.5);
+
+    for (let si = 0; si < shapeData.offsets.length; si++) {
+      const offset = shapeData.offsets[si];
+      _cannonShapeOffsetLocal.set(
+        offset.x * inst.scale,
+        offset.y * inst.scale,
+        offset.z * inst.scale
+      );
+      body.quaternion.vmult(_cannonShapeOffsetLocal, _cannonShapeOffsetWorld);
+      const sphereWorldX = body.position.x + _cannonShapeOffsetWorld.x;
+      const sphereWorldZ = body.position.z + _cannonShapeOffsetWorld.z;
+      const sphereBottomY =
+        body.position.y + _cannonShapeOffsetWorld.y - scaledRadius;
+      const surfaceY = this.getSurfaceHeightUnder(
+        sphereWorldX,
+        queryY,
+        sphereWorldZ
+      );
+
+      // Don't pull a body through a tabletop or platform that is well above it.
+      const surfacePenetration = surfaceY - sphereBottomY;
+      if (surfacePenetration > scaledRadius * 1.8 + 0.10) continue;
+
+      requiredCenterY = Math.max(
+        requiredCenterY,
+        surfaceY + scaledRadius + supportGap - _cannonShapeOffsetWorld.y
+      );
+    }
+
+    if (body.position.y < requiredCenterY) {
+      const penetration = requiredCenterY - body.position.y;
+      body.position.y = requiredCenterY;
+      if (body.velocity.y < 0) body.velocity.y = 0;
+      if (penetration > 0.035) body.angularVelocity.scale(0.82, body.angularVelocity);
+      body.aabbNeedsUpdate = true;
+
+      if (penetration > 0.08) {
+        const now = Date.now();
+        const previous = _lastGroundCorrectionLogAt.get(inst.instanceId) ?? 0;
+        if (now - previous > 5000) {
+          _lastGroundCorrectionLogAt.set(inst.instanceId, now);
+          logDiagnostic('warning', 'ragdoll-ground', 'Large ragdoll ground-support correction applied', {
+            instanceId: inst.instanceId,
+            modelId: inst.modelId,
+            bodyPart: partKey,
+            correctionMeters: Number(penetration.toFixed(3)),
+            surfaceHeight: Number((requiredCenterY - scaledRadius).toFixed(3)),
+          });
+        }
       }
     }
   }
@@ -2965,6 +3006,14 @@ export class SanctuaryPhysicsWorld {
     mode: CharacterPhysicsMode
   ): void {
     const prevMode = inst.mode;
+    if (prevMode !== mode) {
+      logDiagnostic('info', 'ragdoll', 'Character physics mode changed', {
+        instanceId: inst.instanceId,
+        modelId: inst.modelId,
+        previousMode: prevMode,
+        nextMode: mode,
+      });
+    }
     inst.mode = mode;
     inst.pinnedParts.clear();
     inst.pinnedAnchors = {};
@@ -3272,6 +3321,12 @@ export class SanctuaryPhysicsWorld {
     inst: PhysicsCharacterInstance,
     theme: RoomTheme = 'loft'
   ): void {
+    logDiagnostic('info', 'ragdoll', 'Character released for physics drop', {
+      instanceId: inst.instanceId,
+      modelId: inst.modelId,
+      theme,
+      startHeight: Number(inst.bodies.pelvis.position.y.toFixed(3)),
+    });
     this.unpinCharacter(inst);
     const p = inst.bodies.pelvis.position;
     const clamped = this.clampToRoomScale(
@@ -3337,6 +3392,14 @@ export class SanctuaryPhysicsWorld {
   ): void {
     this.endGrab(grabId);
     const pinMode = this.grabBehavior === 'pin';
+    logDiagnostic('info', 'ragdoll', 'Body part grab started', {
+      instanceId: inst.instanceId,
+      modelId: inst.modelId,
+      part: partKey,
+      mode: inst.mode,
+      grabBehavior: pinMode ? 'pin' : 'physics',
+      hitPoint: [worldHitPoint.x, worldHitPoint.y, worldHitPoint.z],
+    });
     inst.grabReaction = inst.mode === 'sleep' ? 0 : 1.0;
     inst.poseDropping = false;
     inst.poseDropVelY = 0;
@@ -3414,6 +3477,16 @@ export class SanctuaryPhysicsWorld {
     }
 
     const targetBody = inst.bodies[heldKey];
+    if (inst.mode === 'sleep' && heldKey !== 'pelvis') {
+      _tmpQuat.set(
+        targetBody.quaternion.x,
+        targetBody.quaternion.y,
+        targetBody.quaternion.z,
+        targetBody.quaternion.w
+      );
+      this.clampGrabbedBodyOrientation(inst, heldKey, _tmpQuat);
+      targetBody.quaternion.set(_tmpQuat.x, _tmpQuat.y, _tmpQuat.z, _tmpQuat.w);
+    }
     const offset = new THREE.Vector3(
       worldHitPoint.x - targetBody.position.x,
       worldHitPoint.y - targetBody.position.y,
@@ -3490,6 +3563,12 @@ export class SanctuaryPhysicsWorld {
     if (!entry) return;
 
     const inst = entry.instance;
+    logDiagnostic('info', 'ragdoll', 'Body part grab ended', {
+      instanceId: inst.instanceId,
+      modelId: inst.modelId,
+      part: entry.partKey,
+      mode: inst.mode,
+    });
     inst.sleepCalmAccum = 0;
     inst.bodies.pelvis.linearDamping = 0.28;
     inst.bodies.pelvis.angularDamping = 0.64;
@@ -3571,6 +3650,8 @@ export class SanctuaryPhysicsWorld {
       inst.constraintsAttached = false;
     }
     ALL_PART_KEYS.forEach((k) => this.world.removeBody(inst.bodies[k]));
+    _lastGroundCorrectionLogAt.delete(inst.instanceId);
+    _lastJointCorrectionLogAt.delete(inst.instanceId);
 
     scene.remove(inst.visualRoot);
     scene.remove(inst.colliderProxyGroup);
@@ -3674,8 +3755,10 @@ export class SanctuaryPhysicsWorld {
           wA = 1;
           wB = 0;
         } else if (bGrab) {
-          wA = 0.82;
-          wB = 0.18;
+          // A grabbed child stays inside its own angular range; do not rotate its parent
+          // to accommodate an over-rotated controller pose.
+          wA = 0;
+          wB = 1;
         } else {
           const invA = 1 / Math.max(0.5, bodyA.mass);
           const invB = 1 / Math.max(0.5, bodyB.mass);
@@ -3832,6 +3915,23 @@ export class SanctuaryPhysicsWorld {
 
         const errAngle = 2 * Math.acos(Math.min(1, _jQ_Err.w));
         if (!Number.isFinite(errAngle) || errAngle <= 0.03) continue;
+        if (errAngle > 0.15) {
+          const now = Date.now();
+          const previous = _lastJointCorrectionLogAt.get(inst.instanceId) ?? 0;
+          if (now - previous > 5000) {
+            _lastJointCorrectionLogAt.set(inst.instanceId, now);
+            logDiagnostic('warning', 'ragdoll-joints', 'Angular joint limit correction applied', {
+              instanceId: inst.instanceId,
+              modelId: inst.modelId,
+              joint: `${jl.partA}->${jl.partB}`,
+              correctionDegrees: Number((errAngle * 180 / Math.PI).toFixed(1)),
+              grabbedParent: aGrab,
+              grabbedChild: bGrab,
+              parentKinematic: aPin,
+              childKinematic: bPin,
+            });
+          }
+        }
 
         const sinHalf = Math.sqrt(Math.max(1e-10, 1 - _jQ_Err.w * _jQ_Err.w));
         _jAxis.set(_jQ_Err.x / sinHalf, _jQ_Err.y / sinHalf, _jQ_Err.z / sinHalf);
@@ -4171,18 +4271,43 @@ export class SanctuaryPhysicsWorld {
       if (sinT > 1e-6) {
         const angF = theta * (cF / sinT);
         const angS = theta * (cS / sinT);
-        const midF = 0.5 * (jl.flexMin + jl.flexMax);
-        const radF = Math.max(0.05, 0.5 * (jl.flexMax - jl.flexMin));
-        const midS = 0.5 * (jl.sideMin + jl.sideMax);
-        const radS = Math.max(0.05, 0.5 * (jl.sideMax - jl.sideMin));
-        const nx = (angF - midF) / radF;
-        const ny = (angS - midS) / radS;
-        const n2 = nx * nx + ny * ny;
-        if (n2 > 1.0001) {
+        let clF = angF;
+        let clS = angS;
+        let swingViolated = false;
+        if (jl.isHinge) {
+          // Hinge joints clamp flexion and off-axis swing independently, rather
+          // than treating an elbow/knee like a spherical shoulder.
+          if (clF < jl.flexMin) {
+            clF = jl.flexMin;
+            swingViolated = true;
+          } else if (clF > jl.flexMax) {
+            clF = jl.flexMax;
+            swingViolated = true;
+          }
+          if (clS < jl.sideMin) {
+            clS = jl.sideMin;
+            swingViolated = true;
+          } else if (clS > jl.sideMax) {
+            clS = jl.sideMax;
+            swingViolated = true;
+          }
+        } else {
+          const midF = 0.5 * (jl.flexMin + jl.flexMax);
+          const radF = Math.max(0.05, 0.5 * (jl.flexMax - jl.flexMin));
+          const midS = 0.5 * (jl.sideMin + jl.sideMax);
+          const radS = Math.max(0.05, 0.5 * (jl.sideMax - jl.sideMin));
+          const nx = (angF - midF) / radF;
+          const ny = (angS - midS) / radS;
+          const n2 = nx * nx + ny * ny;
+          if (n2 > 1.0001) {
+            const invN = 1 / Math.sqrt(n2);
+            clF = midF + nx * invN * radF;
+            clS = midS + ny * invN * radS;
+            swingViolated = true;
+          }
+        }
+        if (swingViolated) {
           violated = true;
-          const invN = 1 / Math.sqrt(n2);
-          const clF = midF + nx * invN * radF;
-          const clS = midS + ny * invN * radS;
           const clTheta = Math.min(Math.PI - 0.02, Math.hypot(clF, clS));
           if (clTheta < 1e-5) {
             _jQ_Swing.identity();
@@ -4203,6 +4328,23 @@ export class SanctuaryPhysicsWorld {
     if (violated) {
       targetQuat.copy(parentQuat).multiply(_jQ_Swing).multiply(_jQ_Twist).normalize();
     }
+  }
+
+  private clampGrabbedBodyOrientation(
+    inst: PhysicsCharacterInstance,
+    partKey: RagdollPartKey,
+    targetQuat: THREE.Quaternion
+  ): void {
+    const limit = inst.jointLimits.find((joint) => joint.partB === partKey);
+    if (!limit || limit.freeSwing) return;
+    const parentBody = inst.bodies[limit.partA];
+    _jParentQuat.set(
+      parentBody.quaternion.x,
+      parentBody.quaternion.y,
+      parentBody.quaternion.z,
+      parentBody.quaternion.w
+    );
+    this.clampQuatToJointLimit(inst, partKey, _jParentQuat, targetQuat);
   }
 
   private getCurrentPartRootQuat(
@@ -5078,8 +5220,9 @@ export class SanctuaryPhysicsWorld {
         b.velocity.set(0, 0, 0);
         b.angularVelocity.set(0, 0, 0);
 
-        if (rotDeltaQ) {
+        if (rotDeltaQ && heldKey !== 'pelvis') {
           _tmpQuat.copy(rotDeltaQ).multiply(grab.startPartQuat).normalize();
+          this.clampGrabbedBodyOrientation(inst, heldKey, _tmpQuat);
           b.quaternion.set(_tmpQuat.x, _tmpQuat.y, _tmpQuat.z, _tmpQuat.w);
         }
 
@@ -5098,8 +5241,9 @@ export class SanctuaryPhysicsWorld {
         const vz = THREE.MathUtils.clamp((desiredZ - b.position.z) * 14, -5.5, 5.5);
         b.velocity.set(vx, vy, vz);
 
-        if (rotDeltaQ) {
-          _tmpQuat.copy(rotDeltaQ).multiply(grab.startPartQuat);
+        if (rotDeltaQ && heldKey !== 'pelvis') {
+          _tmpQuat.copy(rotDeltaQ).multiply(grab.startPartQuat).normalize();
+          this.clampGrabbedBodyOrientation(inst, heldKey, _tmpQuat);
           _tmpInvParentQ.set(
             b.quaternion.x,
             b.quaternion.y,
@@ -6134,35 +6278,10 @@ export class SanctuaryPhysicsWorld {
                 }
               }
             }
-            // Keep ragdoll parts inside room horizontal bounds and above y=0 floor plane
+            // Keep ragdoll parts inside room bounds and support every sphere in the
+            // capsule against the actual floor/furniture surface, not just y=0.
             this.clampHorizontalInPlace(b.position, 0.14 * inst.scale, this.currentTheme);
-            const shapeData = inst.baseBodyShapes[pk];
-            if (shapeData) {
-              const scaledRadius = shapeData.radius * inst.scale;
-              let requiredCenterY = scaledRadius + 0.002;
-              for (let si = 0; si < shapeData.offsets.length; si++) {
-                const offset = shapeData.offsets[si];
-                _cannonShapeOffsetLocal.set(
-                  offset.x * inst.scale,
-                  offset.y * inst.scale,
-                  offset.z * inst.scale
-                );
-                b.quaternion.vmult(_cannonShapeOffsetLocal, _cannonShapeOffsetWorld);
-                requiredCenterY = Math.max(
-                  requiredCenterY,
-                  scaledRadius + 0.002 - _cannonShapeOffsetWorld.y
-                );
-              }
-              if (b.position.y < requiredCenterY) {
-                const penetration = requiredCenterY - b.position.y;
-                b.position.y = requiredCenterY;
-                if (b.velocity.y < 0) b.velocity.y = 0;
-                // Avoid converting a floor-contact correction into an angular impulse.
-                if (penetration > 0.035) {
-                  b.angularVelocity.scale(0.82, b.angularVelocity);
-                }
-              }
-            }
+            this.clampRagdollBodyToSurface(inst, pk, b);
           }
         }
 
