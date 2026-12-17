@@ -3000,6 +3000,20 @@ function attachExtraModelToPrimary(
   let primaryHasHeadRegionMesh = false;
   const primaryCharBox = computeCharacterMeshBox(primaryRoot, false);
   const primaryCharH = Math.max(0.5, primaryCharBox.getSize(new THREE.Vector3()).y || 1.58);
+  const extraCanonicalBoneKeys = new Set<string>();
+  extraRoot.traverse((obj) => {
+    if ((obj as THREE.Bone).isBone || obj.type === 'Bone') {
+      const key = normalizeBoneKey(obj.name);
+      if (isCanonicalHumanoidBoneKey(key)) extraCanonicalBoneKeys.add(key);
+    }
+  });
+  const extraRootBox = computeCharacterMeshBox(extraRoot, false);
+  const extraRootHeight = extraRootBox.getSize(new THREE.Vector3()).y;
+  const extraHasFullHumanoidRig =
+    extraCanonicalBoneKeys.size >= 10 &&
+    Number.isFinite(extraRootHeight) &&
+    extraRootHeight > primaryCharH * 0.72 &&
+    extraRootHeight < primaryCharH * 1.55;
 
   primaryRoot.traverse((obj) => {
     if (obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh) {
@@ -3391,19 +3405,34 @@ function attachExtraModelToPrimary(
         tmpExtraSize.y > primaryCharH * 0.70 &&
         tmpExtraCenter.y > primaryCharBox.min.y + primaryCharH * 0.16 &&
         tmpExtraCenter.y < primaryCharBox.min.y + primaryCharH * 0.86;
+      const looksLikeAccessoryMesh =
+        /hair|wig|bang|ponytail|eye|iris|lash|brow|glasses|glass|hat|ear|horn|tail|wing|necklace|bracelet|ring|ribbon|bow|shoe|boot|sock|stocking/i.test(
+          mName
+        );
+      const isGenericRiggedBodyPart =
+        hasBounds &&
+        extraHasFullHumanoidRig &&
+        !extraAssetLooksLikeWearable &&
+        !isWearableOutfitRegionMeshName(mName) &&
+        !looksLikeAccessoryMesh &&
+        primaryAnatomyMeshes.some((pm) => {
+          const ov = computeBoxOverlapRatio(pm.box, tmpExtraBox);
+          return ov.yOverlap >= 0.42 && ov.xzOverlap >= 0.48;
+        });
 
       const isOverlappingAnatomicalDuplicate =
         hasBounds &&
         primaryAnatomyMeshes.length > 0 &&
-        (isExplicitAnatomy || isGenericFullBodyMesh) &&
+        (isExplicitAnatomy || isGenericFullBodyMesh || isGenericRiggedBodyPart) &&
         primaryAnatomyMeshes.some((pm) => {
           const ov = computeBoxOverlapRatio(pm.box, tmpExtraBox);
           const heightRatio =
             Math.min(pm.size.y, tmpExtraSize.y) /
             Math.max(0.001, Math.max(pm.size.y, tmpExtraSize.y));
           return (
-            ov.yOverlap >= (isGenericFullBodyMesh ? 0.72 : 0.58) &&
-            ov.xzOverlap >= 0.52 &&
+            ov.yOverlap >=
+              (isGenericFullBodyMesh ? 0.72 : isGenericRiggedBodyPart ? 0.42 : 0.58) &&
+            ov.xzOverlap >= (isGenericRiggedBodyPart ? 0.48 : 0.52) &&
             heightRatio >= (isGenericFullBodyMesh ? 0.62 : 0.12)
           );
         });
@@ -3427,6 +3456,8 @@ function attachExtraModelToPrimary(
     removedMeshes: duplicateMeshCount,
     removedExactDuplicateMeshes,
     removedDuplicateBodyMeshes,
+    secondaryCanonicalBoneCount: extraCanonicalBoneKeys.size,
+    secondaryLooksLikeFullAvatar: extraHasFullHumanoidRig,
     removedMeshNames,
     preservedMeshes: Math.max(0, extraSignificantMeshes - duplicateMeshCount),
   });
