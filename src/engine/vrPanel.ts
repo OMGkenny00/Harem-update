@@ -118,7 +118,10 @@ function describeToggleTargets(item: ModelToggleItem): string {
     descriptions.push(`Shapes: ${shapeNames.slice(0, 2).join(', ')}${shapeNames.length > 2 ? ` +${shapeNames.length - 2}` : ''}`);
   }
   if (item.unsupportedActions?.length) {
-    descriptions.push(`${item.unsupportedActions.length} unsupported action${item.unsupportedActions.length === 1 ? '' : 's'}`);
+    const unsupportedTypes = Array.from(new Set(
+      item.unsupportedActions.map((entry) => entry.split(':', 1)[0].trim())
+    ));
+    descriptions.push(`Unsupported: ${unsupportedTypes.join(', ')}`);
   }
   return descriptions.join(' · ') || `Target: ${item.targetName}`;
 }
