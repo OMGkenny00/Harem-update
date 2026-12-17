@@ -5209,7 +5209,7 @@ export function applyToggleItemValueToScene(
   }
 }
 
-function normalizeExclusiveToggleGroups(
+export function normalizeExclusiveToggleGroups(
   toggles: ModelToggleItem[],
   applyValue: (item: ModelToggleItem, value: number) => void
 ): void {
