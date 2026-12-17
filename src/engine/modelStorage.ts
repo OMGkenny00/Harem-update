@@ -5229,10 +5229,16 @@ export function resetPooledAvatarToggles(modelId: string): void {
   });
 }
 
-export function releasePooledAvatarAsset(modelId: string): void {
+export function releasePooledAvatarAsset(
+  modelId: string,
+  expectedSceneRoot?: THREE.Group
+): void {
   const entry = preloadedPool.get(modelId);
   if (!entry) return;
   const { asset } = entry;
+  // A body replacement can evict the old root and preload a new root under the same model ID.
+  // Never release/reset that new root when the retiring instance is the old one.
+  if (expectedSceneRoot && asset.sceneRoot !== expectedSceneRoot) return;
   asset.sceneRoot.position.set(0, 0, 0);
   asset.sceneRoot.quaternion.identity();
   asset.sceneRoot.scale.setScalar(1);
