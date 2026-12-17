@@ -3,6 +3,7 @@ import { ungzip } from 'pako';
 import * as THREE from 'three';
 import { logDiagnostic } from './diagnostics';
 import { normalizeExclusiveToggleGroups, parseVrcFuryToggleComponents } from './vrcfuryImport';
+import { filterModelsByPrefabDependencies } from './unityPackageAssetSelection';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { TGALoader } from 'three/addons/loaders/TGALoader.js';
@@ -2038,19 +2039,13 @@ async function extractMergedUnityPackage(
   }
   filteredModels = uniqueModels;
 
-  const unreferencedModelAssetNames = filteredModels
-    .filter((model) => !prefabInfo.referencedModelGuids.has(model.guid))
-    .map((model) => model.name);
-  const prefabReferencedModels = filteredModels.filter((model) =>
-    prefabInfo.referencedModelGuids.has(model.guid)
+  const dependencyFilter = filterModelsByPrefabDependencies(
+    filteredModels,
+    prefabInfo.referencedModelGuids
   );
-  const usedPrefabDependencyGraph = prefabReferencedModels.length > 0;
-  if (usedPrefabDependencyGraph) {
-    // A UnityPackage can contain preview meshes, animation rigs, props, backup
-    // FBXs and alternate avatars. Only assets referenced by the selected active
-    // prefab/scene graph are eligible for automatic assembly.
-    filteredModels = prefabReferencedModels;
-  }
+  const unreferencedModelAssetNames = dependencyFilter.excluded.map((model) => model.name);
+  const usedPrefabDependencyGraph = dependencyFilter.usedDependencyGraph;
+  filteredModels = dependencyFilter.included;
 
   const pkgStem = normalizeMatKey(stripExt(packageFilename));
   filteredModels.sort((a, b) => {
