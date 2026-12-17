@@ -165,6 +165,8 @@ export interface ModelToggleItem {
   value: number;
   supportsSlider: boolean;
   vrcTargets?: VrcActionTarget[];
+  /** Imported VRChat/VRCFury/Modular Avatar menu folder path, when available. */
+  folderHint?: string;
 }
 
 export interface SpawnedCharacterInfo {
