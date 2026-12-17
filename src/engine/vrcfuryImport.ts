@@ -343,7 +343,7 @@ export function parseVrcFuryToggleComponents(
             unsupportedActionCount++;
             continue;
           }
-          const weight = Math.max(0, Math.min(1, readNumber(actionData, 'blendShapeValue', 100) / 100));
+          const weight = normalizeWeight(readNumber(actionData, 'blendShapeValue', 100));
           const allRenderers = readBoolean(actionData, 'allRenderers', true);
           let rendererName: string | undefined;
           if (!allRenderers) {
