@@ -3007,13 +3007,7 @@ function attachExtraModelToPrimary(
       if (isCanonicalHumanoidBoneKey(key)) extraCanonicalBoneKeys.add(key);
     }
   });
-  const extraRootBox = computeCharacterMeshBox(extraRoot, false);
-  const extraRootHeight = extraRootBox.getSize(new THREE.Vector3()).y;
-  const extraHasFullHumanoidRig =
-    extraCanonicalBoneKeys.size >= 10 &&
-    Number.isFinite(extraRootHeight) &&
-    extraRootHeight > primaryCharH * 0.72 &&
-    extraRootHeight < primaryCharH * 1.55;
+
 
   primaryRoot.traverse((obj) => {
     if (obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh) {
@@ -3345,6 +3339,13 @@ function attachExtraModelToPrimary(
 
   // 1b) NOW that extraRoot is scaled & aligned 1:1 with primaryRoot in meters, strip only true duplicate body/skin clones while keeping all unique parts!
   extraRoot.updateMatrixWorld(true);
+  const extraRootBox = computeCharacterMeshBox(extraRoot, false);
+  const extraRootHeight = extraRootBox.getSize(new THREE.Vector3()).y;
+  const extraHasFullHumanoidRig =
+    extraCanonicalBoneKeys.size >= 10 &&
+    Number.isFinite(extraRootHeight) &&
+    extraRootHeight > primaryCharH * 0.72 &&
+    extraRootHeight < primaryCharH * 1.55;
   let extraSignificantMeshes = 0;
   let duplicateMeshCount = 0;
   const tmpExtraBox = new THREE.Box3();
