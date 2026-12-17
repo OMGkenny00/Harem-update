@@ -107,6 +107,18 @@ function parseManagedReferences(componentText: string): Map<string, ManagedRefer
   if (candidates.length === 0) return output;
 
   const listIndent = Math.min(...candidates.map((match) => match[1].length));
+  if (componentText.includes('Clothes/Coat')) {
+    console.log('VRCFURY CANDIDATE DEBUG', {
+      listIndent,
+      candidates: candidates.map((match) => ({
+        rid: match[2],
+        indent: match[1].length,
+        index: match.index,
+        line: match[0],
+      })),
+      refsPreview: refsText.slice(0, 500),
+    });
+  }
   const topLevel = candidates.filter((match) => match[1].length === listIndent);
 
   for (let i = 0; i < topLevel.length; i++) {
