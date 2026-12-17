@@ -107,7 +107,6 @@ function parseManagedReferences(componentText: string): Map<string, ManagedRefer
   if (candidates.length === 0) return output;
 
   const listIndent = Math.min(...candidates.map((match) => match[1].length));
-  if (componentText.includes('Clothes/Coat')) {
   const topLevel = candidates.filter((match) => match[1].length === listIndent);
 
   for (let i = 0; i < topLevel.length; i++) {
