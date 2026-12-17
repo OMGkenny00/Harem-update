@@ -149,6 +149,46 @@ const unityYaml = [
   '      data:',
   '        obj: {fileID: 204, guid: 11111111111111111111111111111111, type: 3}',
   '        mode: 2',
+  ...componentHeader(1008, 9, 80),
+  '    - rid: 80',
+  '      type: {class: Toggle, ns: VF.Model.Feature, asm: VRCFury}',
+  '      data:',
+  '        name: Test/Local State',
+  '        separateLocal: 1',
+  '        state:',
+  '          actions:',
+  '          - rid: 82',
+  '        localState:',
+  '          actions:',
+  '          - rid: 83',
+  '        slider: 0',
+  '    - rid: 82',
+  '      type: {class: ObjectToggleAction, ns: VF.Model.StateAction, asm: VRCFury}',
+  '      data:',
+  '        obj: {fileID: 205, guid: 11111111111111111111111111111111, type: 3}',
+  '        mode: 0',
+  '    - rid: 83',
+  '      type: {class: ObjectToggleAction, ns: VF.Model.StateAction, asm: VRCFury}',
+  '      data:',
+  '        obj: {fileID: 206, guid: 11111111111111111111111111111111, type: 3}',
+  '        mode: 0',
+  ...componentHeader(1009, 10, 90),
+  '    - rid: 90',
+  '      type: {class: Toggle, ns: VF.Model.Feature, asm: VRCFury}',
+  '      data:',
+  '        name: Test/Empty Local State',
+  '        separateLocal: 1',
+  '        state:',
+  '          actions:',
+  '          - rid: 91',
+  '        localState:',
+  '          actions: []',
+  '        slider: 0',
+  '    - rid: 91',
+  '      type: {class: ObjectToggleAction, ns: VF.Model.StateAction, asm: VRCFury}',
+  '      data:',
+  '        obj: {fileID: 207, guid: 11111111111111111111111111111111, type: 3}',
+  '        mode: 0',
 ].join('\n');
 
 const parsed = parseVrcFuryToggleComponents(unityYaml, {
@@ -159,6 +199,9 @@ const parsed = parseVrcFuryToggleComponents(unityYaml, {
     if (fileId === '202') return 'TurnOnAlreadyActive';
     if (fileId === '203') return 'TurnOffInitiallyInactive';
     if (fileId === '204') return 'LegacyToggle';
+    if (fileId === '205') return 'RemoteStateMesh';
+    if (fileId === '206') return 'LocalStateMesh';
+    if (fileId === '207') return 'RemoteOnlyEmptyLocalMesh';
     if (fileId === '300') return 'FaceRenderer';
     return undefined;
   },
@@ -213,6 +256,23 @@ assert.ok(legacyTarget);
 assert.equal(legacyTarget.onValue, 0, 'legacy Toggle flips an initially active object off');
 assert.equal(legacyTarget.offValue, 1, 'legacy Toggle restores the initial active state');
 
+const localStateControl = parsed.controls.find((control) => control.label === 'Local State');
+assert.ok(localStateControl, 'Separate Local State control is imported');
+assert.ok(
+  localStateControl.targets.some((target) => target.targetName === 'LocalStateMesh'),
+  'local action set is used for the local avatar'
+);
+assert.equal(
+  localStateControl.targets.some((target) => target.targetName === 'RemoteStateMesh'),
+  false,
+  'remote action set is not applied to the local avatar'
+);
+assert.equal(
+  parsed.controls.some((control) => control.label === 'Empty Local State'),
+  false,
+  'an intentionally empty local action set does not fall back to remote actions'
+);
+
 const blendshapeTarget = coat.targets.find((target) => target.type === 'blendshape');
 assert.ok(blendshapeTarget, 'blendshape action is resolved');
 assert.equal(blendshapeTarget.onValue, 0.75, 'blendshape weight is normalized to 0..1');
@@ -236,9 +296,9 @@ assert.deepEqual(
 assert.equal(parsed.controls.some((control) => control.label === 'GoGo Loco'), false);
 assert.equal(parsed.controls.some((control) => control.label === 'Move'), false);
 assert.equal(parsed.ignoredControls, 2, 'ignored VRChat-only toggle and Full Controller menu are counted');
-assert.equal(parsed.scriptComponentsFound, 8, 'all enabled VRCFury components are discovered');
-assert.equal(parsed.managedReferenceComponentsFound, 8, 'all VRCFury serialized reference graphs are found');
-assert.equal(parsed.toggleFeaturesFound, 7, 'all serialized toggle feature nodes are counted');
+assert.equal(parsed.scriptComponentsFound, 10, 'all enabled VRCFury components are discovered');
+assert.equal(parsed.managedReferenceComponentsFound, 10, 'all VRCFury serialized reference graphs are found');
+assert.equal(parsed.toggleFeaturesFound, 9, 'all serialized toggle feature nodes are counted');
 
 // Verify the same exclusive-group helper used by the runtime.
 const makeToggle = (
