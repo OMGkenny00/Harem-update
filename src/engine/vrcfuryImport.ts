@@ -207,6 +207,18 @@ export function parseVrcFuryToggleComponents(
     if (references.size === 0) continue;
 
     const rootRids = parseComponentToggleRefs(componentText);
+    if (componentText.includes('Clothes/Coat')) {
+      console.log('VRCFURY COAT DEBUG', {
+        componentId,
+        rootRids,
+        references: Array.from(references.values()).map((entry) => ({
+          rid: entry.rid,
+          className: entry.className,
+          namespace: entry.namespace,
+          data: entry.data,
+        })),
+      });
+    }
     const candidates = rootRids.length > 0
       ? rootRids.map((rid) => references.get(rid)).filter((entry): entry is ManagedReferenceEntry => Boolean(entry))
       : Array.from(references.values()).filter((entry) =>
