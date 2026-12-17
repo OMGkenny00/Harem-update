@@ -102,23 +102,12 @@ function parseManagedReferences(componentText: string): Map<string, ManagedRefer
 
   const refsText = componentText.slice(markerIndex + 'RefIds:'.length);
   const candidates = Array.from(
-    refsText.matchAll(/^(\s*)-\s*rid:\s*(-?\d+)\s*$/gm)
+    refsText.matchAll(/^([ \t]*)-[ \t]*rid:[ \t]*(-?\d+)[ \t]*$/gm)
   );
   if (candidates.length === 0) return output;
 
   const listIndent = Math.min(...candidates.map((match) => match[1].length));
   if (componentText.includes('Clothes/Coat')) {
-    console.log('VRCFURY CANDIDATE DEBUG', {
-      listIndent,
-      candidates: candidates.map((match) => ({
-        rid: match[2],
-        indent: match[1].length,
-        index: match.index,
-        line: match[0],
-      })),
-      refsPreview: refsText.slice(0, 500),
-    });
-  }
   const topLevel = candidates.filter((match) => match[1].length === listIndent);
 
   for (let i = 0; i < topLevel.length; i++) {
@@ -132,14 +121,6 @@ function parseManagedReferences(componentText: string): Map<string, ManagedRefer
     const namespaceMatch = entryText.match(/\bns:\s*([^,}\r\n]+)/);
     const data = extractYamlSection(entryText, 'data');
     if (componentText.includes('Clothes/Coat')) {
-      console.log('VRCFURY REFERENCE ENTRY DEBUG', {
-        rid: current[2],
-        classMatch: classMatch?.[1],
-        namespaceMatch: namespaceMatch?.[1],
-        hasData: Boolean(data),
-        entryText,
-      });
-    }
     if (!classMatch || !data) continue;
 
     const rid = current[2];
@@ -229,17 +210,6 @@ export function parseVrcFuryToggleComponents(
 
     const rootRids = parseComponentToggleRefs(componentText);
     if (componentText.includes('Clothes/Coat')) {
-      console.log('VRCFURY COAT DEBUG', {
-        componentId,
-        rootRids,
-        references: Array.from(references.values()).map((entry) => ({
-          rid: entry.rid,
-          className: entry.className,
-          namespace: entry.namespace,
-          data: entry.data,
-        })),
-      });
-    }
     const candidates = rootRids.length > 0
       ? rootRids.map((rid) => references.get(rid)).filter((entry): entry is ManagedReferenceEntry => Boolean(entry))
       : Array.from(references.values()).filter((entry) =>
