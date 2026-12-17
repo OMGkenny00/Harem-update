@@ -247,11 +247,17 @@ export function parseVrcFuryToggleComponents(
     const scriptGuid = componentText.match(
       /m_Script:\s*\{[^}]*guid:\s*([a-fA-F0-9]{32})/i
     )?.[1]?.toLowerCase();
-    if (scriptGuid !== 'd9e94e501a2d4c95bff3d5601013d923') continue;
+    const hasVrcFuryManagedTypes =
+      /\bns:\s*VF\.Model\.Feature\b/.test(componentText) ||
+      /\bns:\s*VF\.Model\.StateAction\b/.test(componentText) ||
+      /m_EditorClassIdentifier:\s*[^\r\n]*VRCFury/i.test(componentText);
+    if (scriptGuid !== 'd9e94e501a2d4c95bff3d5601013d923' && !hasVrcFuryManagedTypes) continue;
+    scriptComponentsFound++;
     const componentId = componentText.match(/^\s*(\d+)/)?.[1] ?? String(i);
 
     const references = parseManagedReferences(componentText);
     if (references.size === 0) continue;
+    managedReferenceComponentsFound++;
 
     const rootRids = parseComponentToggleRefs(componentText);
     const candidates = rootRids.length > 0
@@ -269,6 +275,7 @@ export function parseVrcFuryToggleComponents(
     const toggleEntries = candidates.filter((entry) =>
       entry.className === 'Toggle' && entry.namespace === 'VF.Model.Feature'
     );
+    toggleFeaturesFound += toggleEntries.length;
     toggleFeaturesFound += toggleEntries.length;
     if (toggleEntries.length === 0) continue;
 
