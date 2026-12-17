@@ -1121,6 +1121,7 @@ function parseUnityPrefabs(
     }
 
     const rbIdToName = new Map<string, string>();
+    const rendererIdToName = new Map<string, string>();
     const rbBlocks = text.split(/^--- !u!54 &/m);
     for (let i = 1; i < rbBlocks.length; i++) {
       const blk = rbBlocks[i];
@@ -1131,6 +1132,19 @@ function parseUnityPrefabs(
         if (goName) rbIdToName.set(idM[1], goName);
       }
     }
+    // MeshRenderer (23) and SkinnedMeshRenderer (137) references are used by
+    // VRCFury BlendShapeAction when it targets only one renderer.
+    for (const classId of ['23', '137']) {
+      const rendererBlocks = text.split(new RegExp(`^--- !u!${classId} &`, 'm'));
+      for (let i = 1; i < rendererBlocks.length; i++) {
+        const blk = rendererBlocks[i].split(/^--- !u!/m)[0];
+        const idM = blk.match(/^(\d+)/);
+        const goRefM = blk.match(/m_GameObject:\s*\{fileID:\s*(\d+)\}/);
+        if (!idM || !goRefM) continue;
+        const goName = goIdToName.get(goRefM[1]);
+        if (goName) rendererIdToName.set(idM[1], goName);
+      }
+    }
 
     const resolveObjRef = (fileId: string, guid?: string): string | undefined => {
       if (!fileId || fileId === '0') return undefined;
@@ -1138,7 +1152,7 @@ function parseUnityPrefabs(
         const gName = fbxFileIdToNameByGuid.get(guid.toLowerCase())?.get(fileId);
         if (gName) return gName;
       }
-      return rbIdToName.get(fileId) ?? trIdToName.get(fileId) ?? goIdToName.get(fileId);
+      return rendererIdToName.get(fileId) ?? rbIdToName.get(fileId) ?? trIdToName.get(fileId) ?? goIdToName.get(fileId);
     };
 
     const readNumField = (blk: string, key: string): number | undefined => {
@@ -1371,6 +1385,13 @@ function parseUnityPrefabs(
       for (let i = 1; i < componentBlocks.length; i++) {
         const component = componentBlocks[i];
         if (/m_Enabled:\s*0\b/.test(component)) continue;
+        const ownerGoRef = component.match(/m_GameObject:\s*\{fileID:\s*(\d+)\}/);
+        if (ownerGoRef) {
+          const ownerTransform = goToTr.get(ownerGoRef[1]);
+          if (ownerTransform && (!isInWinningSubtree(ownerTransform) || !isTrEffectiveActive(ownerTransform))) {
+            continue;
+          }
+        }
         const scriptGuid = component.match(/m_Script:\s*\{[^}]*guid:\s*([0-9a-fA-F]{32})/i)?.[1]?.toLowerCase();
         if (scriptGuid !== VRC_FURY_SCRIPT_GUID) continue;
 
@@ -1442,6 +1463,27 @@ function parseUnityPrefabs(
               targetName,
               onValue,
               offValue: 1 - onValue,
+            });
+          } else if (action.className === 'BlendShapeAction') {
+            const shapeName = (readUnityYamlScalar(action.data, 'blendShape') ?? '').trim();
+            const rawValue = Number(readUnityYamlScalar(action.data, 'blendShapeValue') ?? '100');
+            if (!shapeName || !Number.isFinite(rawValue)) continue;
+            const allRenderers = readUnityYamlBool(action.data, 'allRenderers', true);
+            let rendererName: string | undefined;
+            if (!allRenderers) {
+              const rendererRef = action.data.match(/renderer:\s*\{[^}]*fileID:\s*(\d+)(?:,\s*guid:\s*([0-9a-fA-F]{32}))?[^}]*\}/);
+              rendererName = rendererRef ? resolveObjRef(rendererRef[1], rendererRef[2]) : undefined;
+              if (!rendererName) continue;
+            }
+            const normalizedValue = rawValue > 1.5
+              ? Math.max(0, Math.min(1, rawValue / 100))
+              : Math.max(0, Math.min(1, rawValue));
+            targets.push({
+              type: 'blendshape',
+              targetName: shapeName,
+              onValue: normalizedValue,
+              offValue: 0,
+              rendererName,
             });
           } else if (action.className === 'AnimationClipAction') {
             const clipGuid = action.data.match(/clip:\s*\{[^}]*guid:\s*([0-9a-fA-F]{32})/i)?.[1]?.toLowerCase();
@@ -1576,7 +1618,13 @@ function parseUnityAnimTargets(animText: string): VrcActionTarget[] {
       if (shapeName) {
         const onValue = normalizeWeight(lastValue);
         const offValue = firstValue !== lastValue ? normalizeWeight(firstValue) : (onValue > 0.5 ? 0 : 1);
-        targets.push({ type: 'blendshape', targetName: shapeName, onValue, offValue });
+        targets.push({
+          type: 'blendshape',
+          targetName: shapeName,
+          onValue,
+          offValue,
+          rendererName: leafName || undefined,
+        });
       }
     }
   }
@@ -4909,12 +4957,18 @@ export async function loadAvatarFromRecord(
             hitMeshes.forEach((mesh) => coveredMeshIds.add('mesh:' + mesh.name));
           }
         } else {
-          const hitShapes = shapeNameIndex.get(nk);
+          let hitShapes = shapeNameIndex.get(nk);
+          if (hitShapes && t.rendererName) {
+            const rendererObjects = new Set(
+              meshNameIndex.get(normalizeMatKey(t.rendererName)) ?? []
+            );
+            hitShapes = hitShapes.filter((binding) => rendererObjects.has(binding.mesh));
+          }
           if (hitShapes && hitShapes.length > 0) {
             const actualShape = hitShapes[0].key;
             resolvedTargets.push({ ...t, targetName: actualShape });
             coveredShapeIds.add(`bs:${actualShape}`);
-          } else {
+          } else if (!t.rendererName) {
             const exprName = vrmExprIndex.get(nk);
             if (exprName) {
               resolvedTargets.push({ ...t, targetName: exprName });
@@ -4963,7 +5017,13 @@ export async function loadAvatarFromRecord(
         initVal = mList[0].visible === (firstT.onValue > 0.5) ? 1 : 0;
       }
     } else {
-      const bList = blendshapesById.get(`bs:${firstT.targetName}`);
+      let bList = blendshapesById.get(`bs:${firstT.targetName}`);
+      if (bList && firstT.rendererName) {
+        const rendererObjects = new Set(
+          meshNameIndex.get(normalizeMatKey(firstT.rendererName)) ?? []
+        );
+        bList = bList.filter((binding) => rendererObjects.has(binding.mesh));
+      }
       if (bList && bList.length > 0 && bList[0].mesh.morphTargetInfluences) {
         initVal = Math.max(
           0,
@@ -5271,14 +5331,20 @@ export function applyToggleItemValueToScene(
           : active
             ? t.onValue
             : t.offValue;
-        const bsList = blendshapesById.get(`bs:${t.targetName}`);
+        let bsList = blendshapesById.get(`bs:${t.targetName}`);
+        if (bsList && t.rendererName) {
+          const rendererObjects = new Set(
+            meshesById.get(`mesh:${t.rendererName}`) ?? []
+          );
+          bsList = bsList.filter((binding) => rendererObjects.has(binding.mesh));
+        }
         if (bsList && bsList.length > 0) {
           bsList.forEach((b) => {
             if (b.mesh.morphTargetInfluences) {
               b.mesh.morphTargetInfluences[b.index] = w;
             }
           });
-        } else if (vrm?.expressionManager) {
+        } else if (!t.rendererName && vrm?.expressionManager) {
           vrm.expressionManager.setValue(t.targetName, w);
         }
       }
