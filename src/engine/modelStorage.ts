@@ -204,6 +204,9 @@ export async function updateUnityPackageSelection(
     selection.mode === 'single'
       ? { mode: 'single', assetName: selection.assetName }
       : { mode: 'combined' };
+  // The preloaded asset is keyed by model ID, so invalidate it or VR could keep
+  // displaying the previous combined/single selection after the menu changes.
+  evictPreloadedModel(id);
   await saveStoredModel(record);
   logDiagnostic('info', 'unitypackage', 'UnityPackage composition preference updated', {
     modelId: record.id,
@@ -3936,6 +3939,29 @@ export async function loadAvatarFromRecord(
     innerRoot = selected.root;
     vrm = selected.vrm;
     primaryFormat = selected.format;
+    const hiddenPrefSet = new Set(
+      (record.prefabHiddenMeshes ?? []).map((name) => normalizeMatKey(name))
+    );
+    const activePrefSet = new Set(
+      (record.prefabActiveMeshes ?? []).map((name) => normalizeMatKey(name))
+    );
+    innerRoot.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh)) return;
+      const meshName = obj.name || '';
+      if (isUtilityMeshName(meshName) || isGeneralAnatomicalBaseName(meshName)) return;
+      let hiddenByPrefab = false;
+      let activeOverride = false;
+      let node: THREE.Object3D | null = obj;
+      while (node && node !== innerRoot) {
+        if (node.name) {
+          const key = normalizeMatKey(node.name);
+          if (activePrefSet.has(key)) activeOverride = true;
+          if (hiddenPrefSet.has(key)) hiddenByPrefab = true;
+        }
+        node = node.parent;
+      }
+      if (hiddenByPrefab && !activeOverride) obj.visible = false;
+    });
     logDiagnostic('info', 'model-load', 'Loaded one UnityPackage asset without merging its siblings', {
       modelId: record.id,
       packageName: record.name,
