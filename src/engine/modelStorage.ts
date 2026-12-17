@@ -5031,6 +5031,7 @@ export async function loadAvatarFromRecord(
       defaultValue: ctrl.defaultValue,
       exclusiveTags: ctrl.exclusiveTags,
       exclusiveOffState: ctrl.exclusiveOffState,
+      unsupportedActions: ctrl.unsupportedActions,
     });
   }
 
