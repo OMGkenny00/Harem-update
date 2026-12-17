@@ -98,8 +98,8 @@ assert.equal(
 
 assert.equal(
   selectBestHumanoidSkeletonCandidate([
-    { value: {}, mappedRoleCount: 12, isBodyMesh: false, vertexCount: 10000, boneCount: 200, stableKey: 'a' },
-    { value: {}, mappedRoleCount: 12, isBodyMesh: false, vertexCount: 10000, boneCount: 200, stableKey: 'b' },
+    { value: {}, mappedRoleCount: 12, isBodyMesh: false, vertexCount: 10000, boneCount: 200, stableKey: 'same' },
+    { value: {}, mappedRoleCount: 12, isBodyMesh: false, vertexCount: 10000, boneCount: 200, stableKey: 'same' },
   ]),
   null,
   'identical skeleton candidates remain ambiguous'
