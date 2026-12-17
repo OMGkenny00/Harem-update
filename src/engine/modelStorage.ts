@@ -2038,6 +2038,20 @@ async function extractMergedUnityPackage(
   }
   filteredModels = uniqueModels;
 
+  const unreferencedModelAssetNames = filteredModels
+    .filter((model) => !prefabInfo.referencedModelGuids.has(model.guid))
+    .map((model) => model.name);
+  const prefabReferencedModels = filteredModels.filter((model) =>
+    prefabInfo.referencedModelGuids.has(model.guid)
+  );
+  const usedPrefabDependencyGraph = prefabReferencedModels.length > 0;
+  if (usedPrefabDependencyGraph) {
+    // A UnityPackage can contain preview meshes, animation rigs, props, backup
+    // FBXs and alternate avatars. Only assets referenced by the selected active
+    // prefab/scene graph are eligible for automatic assembly.
+    filteredModels = prefabReferencedModels;
+  }
+
   const pkgStem = normalizeMatKey(stripExt(packageFilename));
   filteredModels.sort((a, b) => {
     if (a.format === 'vrm' && b.format !== 'vrm') return -1;
@@ -2075,7 +2089,10 @@ async function extractMergedUnityPackage(
   logDiagnostic('info', 'unitypackage', 'UnityPackage model assets selected', {
     packageFilename,
     viableModelCount: filteredModels.length,
-    primary: { name: primary.name, format: primary.format, bytes: primary.bytes.byteLength },
+    selectionPolicy: usedPrefabDependencyGraph ? 'active-prefab-dependency-graph' : 'scored-fallback-no-model-references',
+    referencedModelGuidCount: prefabInfo.referencedModelGuids.size,
+    excludedUnreferencedModelAssets: unreferencedModelAssetNames,
+    primary: { name: primary.name, guid: primary.guid, format: primary.format, bytes: primary.bytes.byteLength },
     secondaryModels: extraModels.map((model) => ({ name: model.name, format: model.format, bytes: model.data.byteLength })),
   });
 
