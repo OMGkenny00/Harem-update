@@ -16,6 +16,7 @@ import {
   UnityJointConstraintSpec,
   UnityMaterialBinding,
   UnityPackageConstraints,
+  UnityPackageSelection,
   UnityPhysBoneConstraintSpec,
   UnityTransformConstraintSource,
   UnityTransformConstraintSpec,
@@ -25,7 +26,7 @@ import {
 
 const DB_NAME = 'sanctuary_vrm_library_v2';
 const STORE_NAME = 'models';
-const SUMMARY_CACHE_KEY = 'sanctuary_library_summaries_v1';
+const SUMMARY_CACHE_KEY = 'sanctuary_library_summaries_v2';
 
 const BLANK_1X1_PNG =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
@@ -100,12 +101,20 @@ function writeSummaryCache(summaries: ImportedModelSummary[]): void {
 }
 
 function toSummary(r: ImportedModelRecord): ImportedModelSummary {
+  const packageAssets = r.sourcePackage
+    ? [
+        r.primaryAssetName ?? r.name,
+        ...(r.extraModels ?? []).map((model) => model.name),
+      ]
+    : undefined;
   return {
     id: r.id,
     name: r.name,
     format: r.format,
     sourcePackage: r.sourcePackage,
     mergedCount: 1 + (r.extraModels?.length ?? 0),
+    packageAssets,
+    unityPackageSelection: r.unityPackageSelection ?? { mode: 'combined' },
     addedAt: r.addedAt,
   };
 }
@@ -170,6 +179,40 @@ export async function saveStoredModel(
     next.sort((a, b) => b.addedAt - a.addedAt);
     writeSummaryCache(next);
   }
+}
+
+export async function updateUnityPackageSelection(
+  id: string,
+  selection: UnityPackageSelection
+): Promise<void> {
+  const record = await getStoredModel(id);
+  if (!record?.sourcePackage || !record.extraModels?.length) {
+    throw new Error('This stored model does not contain multiple UnityPackage model assets.');
+  }
+
+  if (selection.mode === 'single') {
+    const availableAssets = [
+      record.primaryAssetName ?? record.name,
+      ...record.extraModels.map((model) => model.name),
+    ];
+    if (!selection.assetName || !availableAssets.includes(selection.assetName)) {
+      throw new Error('The selected UnityPackage model asset is not available.');
+    }
+  }
+
+  record.unityPackageSelection =
+    selection.mode === 'single'
+      ? { mode: 'single', assetName: selection.assetName }
+      : { mode: 'combined' };
+  // The preloaded asset is keyed by model ID, so invalidate it or VR could keep
+  // displaying the previous combined/single selection after the menu changes.
+  evictPreloadedModel(id);
+  await saveStoredModel(record);
+  logDiagnostic('info', 'unitypackage', 'UnityPackage composition preference updated', {
+    modelId: record.id,
+    packageName: record.name,
+    selection: record.unityPackageSelection,
+  });
 }
 
 export async function deleteStoredModel(id: string): Promise<void> {
@@ -2984,6 +3027,7 @@ function attachExtraModelToPrimary(
   let removedDuplicateBodyMeshes = 0;
   let removedExactDuplicateMeshes = 0;
   const removedMeshNames: string[] = [];
+  const preservedMeshNames: string[] = [];
 
   const primaryMeshes: {
     normName: string;
@@ -3407,7 +3451,7 @@ function attachExtraModelToPrimary(
         tmpExtraCenter.y > primaryCharBox.min.y + primaryCharH * 0.16 &&
         tmpExtraCenter.y < primaryCharBox.min.y + primaryCharH * 0.86;
       const looksLikeAccessoryMesh =
-        /hair|wig|bang|ponytail|eye|iris|lash|brow|glasses|glass|hat|ear|horn|tail|wing|necklace|bracelet|ring|ribbon|bow|shoe|boot|sock|stocking/i.test(
+        /hair|wig|bang|braid|plait|fringe|front[ _-]?piece|ponytail|eye|iris|lash|brow|glasses|glass|hat|ear|horn|tail|wing|necklace|bracelet|ring|ribbon|bow|shoe|boot|sock|stocking/i.test(
           mName
         );
       const isGenericRiggedBodyPart =
@@ -3447,6 +3491,8 @@ function attachExtraModelToPrimary(
           removedExactDuplicateMeshes++;
         }
         removedMeshNames.push(mName || '(unnamed mesh)');
+      } else {
+        preservedMeshNames.push(mName || '(unnamed mesh)');
       }
     }
   });
@@ -3460,6 +3506,7 @@ function attachExtraModelToPrimary(
     secondaryCanonicalBoneCount: extraCanonicalBoneKeys.size,
     secondaryLooksLikeFullAvatar: extraHasFullHumanoidRig,
     removedMeshNames,
+    preservedMeshNames,
     preservedMeshes: Math.max(0, extraSignificantMeshes - duplicateMeshCount),
   });
 
@@ -3857,7 +3904,71 @@ export async function loadAvatarFromRecord(
   let vrm: VRM | null = null;
   let primaryFormat: ImportedModelFormat = record.format;
 
-  if (record.extraModels && record.extraModels.length > 0) {
+  const packageModelAssets = [
+    {
+      name: record.primaryAssetName ?? record.name,
+      format: record.format,
+      data: record.data,
+    },
+    ...(record.extraModels ?? []),
+  ];
+  const singlePackageAssetName =
+    record.unityPackageSelection?.mode === 'single'
+      ? record.unityPackageSelection.assetName
+      : undefined;
+
+  if (record.extraModels && record.extraModels.length > 0 && singlePackageAssetName) {
+    const selectedAsset =
+      packageModelAssets.find((asset) => asset.name === singlePackageAssetName) ??
+      packageModelAssets[0];
+    if (selectedAsset.name !== singlePackageAssetName) {
+      logDiagnostic('warning', 'model-load', 'Requested UnityPackage asset was not found; falling back to first asset', {
+        modelId: record.id,
+        requestedAssetName: singlePackageAssetName,
+        fallbackAssetName: selectedAsset.name,
+        availableAssets: packageModelAssets.map((asset) => asset.name),
+      });
+    }
+    onProgress?.(`Loading package asset ${selectedAsset.name}...`, 24);
+    const selected = await parseSingleSubModel(
+      selectedAsset.format,
+      selectedAsset.data,
+      manager,
+      true
+    );
+    innerRoot = selected.root;
+    vrm = selected.vrm;
+    primaryFormat = selected.format;
+    const hiddenPrefSet = new Set(
+      (record.prefabHiddenMeshes ?? []).map((name) => normalizeMatKey(name))
+    );
+    const activePrefSet = new Set(
+      (record.prefabActiveMeshes ?? []).map((name) => normalizeMatKey(name))
+    );
+    innerRoot.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh)) return;
+      const meshName = obj.name || '';
+      if (isUtilityMeshName(meshName) || isGeneralAnatomicalBaseName(meshName)) return;
+      let hiddenByPrefab = false;
+      let activeOverride = false;
+      let node: THREE.Object3D | null = obj;
+      while (node && node !== innerRoot) {
+        if (node.name) {
+          const key = normalizeMatKey(node.name);
+          if (activePrefSet.has(key)) activeOverride = true;
+          if (hiddenPrefSet.has(key)) hiddenByPrefab = true;
+        }
+        node = node.parent;
+      }
+      if (hiddenByPrefab && !activeOverride) obj.visible = false;
+    });
+    logDiagnostic('info', 'model-load', 'Loaded one UnityPackage asset without merging its siblings', {
+      modelId: record.id,
+      packageName: record.name,
+      selectedAssetName: selectedAsset.name,
+      availableAssets: packageModelAssets.map((asset) => asset.name),
+    });
+  } else if (record.extraModels && record.extraModels.length > 0) {
     const parsedParts: {
       name: string;
       root: THREE.Group;
@@ -3867,8 +3978,7 @@ export async function loadAvatarFromRecord(
     }[] = [];
 
     const first = await parseSingleSubModel(record.format, record.data, manager, false);
-    const firstPartName =
-      record.primaryAssetName ?? (record.sourcePackage ? '' : record.name);
+    const firstPartName = record.primaryAssetName ?? record.name;
     const firstScore = scoreHumanoidSkeleton(
       first.root,
       first.vrm,
@@ -3876,7 +3986,7 @@ export async function loadAvatarFromRecord(
       false
     );
     parsedParts.push({
-      name: record.name,
+      name: firstPartName,
       ...first,
       score: firstScore,
     });
