@@ -402,6 +402,7 @@ const CLOTH_COLLIDE_KEYS: readonly RagdollPartKey[] = [
 ];
 const _clothRootVel = new THREE.Vector3();
 const _lastGroundCorrectionLogAt = new Map<string, number>();
+const _lastJointCorrectionLogAt = new Map<string, number>();
 const _torsoDeltaQ = new THREE.Quaternion();
 const _torsoFwdW = new THREE.Vector3();
 const _torsoUpW = new THREE.Vector3();
@@ -2811,6 +2812,13 @@ export class SanctuaryPhysicsWorld {
       modelId: inst.modelId,
       modelName: inst.name,
       jointLimitCount: inst.jointLimits.length,
+      jointLimits: inst.jointLimits.map((limit) => ({
+        joint: `${limit.partA}->${limit.partB}`,
+        hinge: limit.isHinge,
+        twist: [Number(limit.twistMin.toFixed(2)), Number(limit.twistMax.toFixed(2))],
+        flex: [Number(limit.flexMin.toFixed(2)), Number(limit.flexMax.toFixed(2))],
+        side: [Number(limit.sideMin.toFixed(2)), Number(limit.sideMax.toFixed(2))],
+      })),
       colliderRadii: Object.fromEntries(ALL_PART_KEYS.map((key) => [key, inst.baseBodyShapes[key].radius])),
     });
     return inst;
@@ -3642,6 +3650,8 @@ export class SanctuaryPhysicsWorld {
       inst.constraintsAttached = false;
     }
     ALL_PART_KEYS.forEach((k) => this.world.removeBody(inst.bodies[k]));
+    _lastGroundCorrectionLogAt.delete(inst.instanceId);
+    _lastJointCorrectionLogAt.delete(inst.instanceId);
 
     scene.remove(inst.visualRoot);
     scene.remove(inst.colliderProxyGroup);
@@ -3905,6 +3915,23 @@ export class SanctuaryPhysicsWorld {
 
         const errAngle = 2 * Math.acos(Math.min(1, _jQ_Err.w));
         if (!Number.isFinite(errAngle) || errAngle <= 0.03) continue;
+        if (errAngle > 0.15) {
+          const now = Date.now();
+          const previous = _lastJointCorrectionLogAt.get(inst.instanceId) ?? 0;
+          if (now - previous > 5000) {
+            _lastJointCorrectionLogAt.set(inst.instanceId, now);
+            logDiagnostic('warning', 'ragdoll-joints', 'Angular joint limit correction applied', {
+              instanceId: inst.instanceId,
+              modelId: inst.modelId,
+              joint: `${jl.partA}->${jl.partB}`,
+              correctionDegrees: Number((errAngle * 180 / Math.PI).toFixed(1)),
+              grabbedParent: aGrab,
+              grabbedChild: bGrab,
+              parentKinematic: aPin,
+              childKinematic: bPin,
+            });
+          }
+        }
 
         const sinHalf = Math.sqrt(Math.max(1e-10, 1 - _jQ_Err.w * _jQ_Err.w));
         _jAxis.set(_jQ_Err.x / sinHalf, _jQ_Err.y / sinHalf, _jQ_Err.z / sinHalf);
