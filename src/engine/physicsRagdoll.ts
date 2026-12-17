@@ -6460,7 +6460,7 @@ export class SanctuaryPhysicsWorld {
         elapsed
       );
 
-      // 3) Underdamped 2nd-order Spring Physics for Hair, Clothing, Boob & Ass Jiggle (reactive to movement & contact)
+      // 3) Damped 2nd-order Spring Physics for Hair, Clothing, Boob & Ass Jiggle (reactive to movement & contact)
       let clothContactBoost = Math.max(inst.mode === 'sleep' ? 0 : inst.grabReaction * 0.45, pushSoftBoost);
       if (inst.clothBones.length > 0 && delta > 0.0001) {
         const dt = Math.min(delta, 0.033);
@@ -6504,7 +6504,7 @@ export class SanctuaryPhysicsWorld {
 
           const isHairOrCloth = cb.kind === 'hair' || cb.kind === 'cloth';
           const airDeadzone = inst.mode === 'sleep' ? 0.16 : 0.045;
-          const airActivity = isHairOrCloth ? Math.max(0, boneSpeed - airDeadzone) * (cb.kind === 'hair' ? 0.65 : 0.45) : 0;
+          const airActivity = isHairOrCloth ? Math.max(0, boneSpeed - airDeadzone) * (cb.kind === 'hair' ? 0.38 : 0.28) : 0;
           const wakeX = airActivity > 0 ? Math.sin(elapsed * 2.3 + c * 0.7) * airActivity : 0;
           const wakeZ = airActivity > 0 ? Math.cos(elapsed * 2.0 + c * 0.9) * airActivity : 0;
 
@@ -6527,7 +6527,7 @@ export class SanctuaryPhysicsWorld {
             }
           } else {
             for (let sub = 0; sub < 2; sub++) {
-              const lagFactor = cb.kind === 'hair' ? -2.9 : cb.kind === 'cloth' ? -1.8 : -2.8;
+              const lagFactor = cb.kind === 'hair' ? -1.7 : cb.kind === 'cloth' ? -1.15 : -2.8;
               _clothAccel
                 .subVectors(_clothRestTipW, cb.tipPosW)
                 .multiplyScalar(cb.stiffness)
@@ -7329,14 +7329,19 @@ function extractSecondaryClothBones(
         : kind === 'ass'
           ? { stiffness: 110, damping: 4.0, maxAngle: 0.34, gravityScale: 0.32 }
           : kind === 'hair'
-            ? { stiffness: 26, damping: 2.6, maxAngle: 1.44, gravityScale: 1.05 }
-            : { stiffness: 46, damping: 4.0, maxAngle: 1.28, gravityScale: 0.88 };
+            ? { stiffness: 24, damping: 7.8, maxAngle: 1.30, gravityScale: 0.98 }
+            : { stiffness: 38, damping: 9.2, maxAngle: 1.12, gravityScale: 0.82 };
 
     // Always default to UnityPackage VRCPhysBone / DynamicBone constraints when present!
     const uSpec = nodeUnitySpec.get(obj);
     if (uSpec) {
       if (uSpec.limitType === 0) {
-        params.maxAngle = kind === 'boob' || kind === 'ass' ? 0.48 : 1.52;
+        params.maxAngle =
+          kind === 'boob' || kind === 'ass'
+            ? 0.48
+            : kind === 'hair'
+              ? 1.34
+              : 1.18;
       } else if (uSpec.maxAngleXDeg !== undefined || uSpec.maxAngleZDeg !== undefined) {
         const angDeg = Math.max(uSpec.maxAngleXDeg ?? 0, uSpec.maxAngleZDeg ?? 0);
         if (angDeg > 0.5) {
@@ -7356,9 +7361,9 @@ function extractSecondaryClothBones(
         const sprV = Math.max(0, Math.min(1, uSpec.spring ?? 0.3));
         const immV = Math.max(0, Math.min(1, uSpec.immobile ?? 0.1));
         if (kind === 'hair') {
-          params.damping = THREE.MathUtils.clamp(1.8 + sprV * 1.4 + immV * 0.9, 1.8, 3.4);
+          params.damping = THREE.MathUtils.clamp(5.2 + sprV * 3.0 + immV * 1.8, 5.0, 10.0);
         } else {
-          params.damping = THREE.MathUtils.clamp(2.2 + sprV * 8.0 + immV * 4.0, 0.8, 12);
+          params.damping = THREE.MathUtils.clamp(5.0 + sprV * 5.0 + immV * 2.8, 4.5, 12);
         }
       }
       if (uSpec.gravity !== undefined) {
