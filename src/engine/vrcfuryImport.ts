@@ -312,11 +312,19 @@ export function parseVrcFuryToggleComponents(
       const stateRefs = readReferenceIds(extractYamlSection(stateSection, 'actions'));
       const targetMap = new Map<string, VrcActionTarget>();
       let unsupportedActionCount = 0;
+      const unsupportedActions: string[] = [];
+      const markUnsupportedAction = (actionName: string, reason: string) => {
+        unsupportedActionCount++;
+        unsupportedActions.push(`${actionName}: ${reason}`);
+      };
 
       for (const actionRid of stateRefs) {
         const actionEntry = references.get(actionRid);
         if (!actionEntry || actionEntry.namespace !== 'VF.Model.StateAction') {
-          unsupportedActionCount++;
+          markUnsupportedAction(
+            actionEntry?.className ?? `StateAction ${actionRid}`,
+            actionEntry ? `unsupported namespace ${actionEntry.namespace || '(missing)'}` : 'referenced managed action was not found'
+          );
           continue;
         }
 
@@ -332,38 +340,50 @@ export function parseVrcFuryToggleComponents(
         if (actionEntry.className === 'ObjectToggleAction') {
           const objectRef = readObjectReference(actionData, 'obj');
           if (!objectRef) {
-            unsupportedActionCount++;
+            markUnsupportedAction('ObjectToggleAction', 'object reference is missing');
             continue;
           }
           const targetName = options.resolveObjectRef(objectRef.fileId, objectRef.guid);
           if (!targetName) {
-            unsupportedActionCount++;
+            markUnsupportedAction('ObjectToggleAction', 'target object could not be resolved');
             continue;
           }
 
+          // Match VRCFury's ObjectToggleActionBuilder exactly. Build() creates
+          // the enabled state and BuildOff() creates its inverse; the authored
+          // GameObject active state only affects the deprecated Toggle mode.
           const mode = readNumber(actionData, 'mode', 0);
           const initiallyActive = options.isInitiallyActive(targetName);
-          const offValue = initiallyActive ? 1 : 0;
-          const onValue =
-            mode === 1 ? 0 :
-            mode === 2 ? (initiallyActive ? 0 : 1) :
-            1;
-
-          // A TurnOn action on an already-active object (or TurnOff on an
-          // already-inactive object) does not change the avatar and should not
-          // create a dead menu control.
-          if (onValue !== offValue) {
-            targetMap.set('mesh:' + targetName, {
-              type: 'mesh',
-              targetName,
-              onValue,
-              offValue,
-            });
+          let onValue: number;
+          let offValue: number;
+          switch (mode) {
+            case 0: // TurnOn
+              onValue = 1;
+              offValue = 0;
+              break;
+            case 1: // TurnOff
+              onValue = 0;
+              offValue = 1;
+              break;
+            case 2: // Deprecated Toggle: flip the authored activeSelf value
+              onValue = initiallyActive ? 0 : 1;
+              offValue = initiallyActive ? 1 : 0;
+              break;
+            default:
+              markUnsupportedAction('ObjectToggleAction', `unknown mode ${mode}`);
+              continue;
           }
+
+          targetMap.set('mesh:' + targetName, {
+            type: 'mesh',
+            targetName,
+            onValue,
+            offValue,
+          });
         } else if (actionEntry.className === 'BlendShapeAction') {
           const blendShape = readScalar(actionData, 'blendShape');
           if (!blendShape) {
-            unsupportedActionCount++;
+            markUnsupportedAction('BlendShapeAction', 'blendshape name is missing');
             continue;
           }
           const weight = normalizeWeight(readNumber(actionData, 'blendShapeValue', 100));
@@ -375,7 +395,7 @@ export function parseVrcFuryToggleComponents(
               ? options.resolveObjectRef(rendererRef.fileId, rendererRef.guid)
               : undefined;
             if (!rendererName) {
-              unsupportedActionCount++;
+              markUnsupportedAction('BlendShapeAction', 'renderer-specific target could not be resolved');
               continue;
             }
           }
@@ -402,7 +422,7 @@ export function parseVrcFuryToggleComponents(
             clipGuidMatch?.[1]?.toLowerCase();
           const animationTargets = guid ? options.resolveAnimationTargets(guid) : [];
           if (animationTargets.length === 0) {
-            unsupportedActionCount++;
+            markUnsupportedAction('AnimationClipAction', 'clip reference or animated targets could not be resolved');
             continue;
           }
           for (const target of animationTargets) {
@@ -410,7 +430,7 @@ export function parseVrcFuryToggleComponents(
             targetMap.set(key, target);
           }
         } else {
-          unsupportedActionCount++;
+          markUnsupportedAction(actionEntry.className || 'Unknown action', 'action type is not supported by the browser runtime');
         }
       }
 
@@ -455,6 +475,7 @@ export function parseVrcFuryToggleComponents(
         source: 'vrcfury',
         exclusiveTags,
         exclusiveOffState,
+        unsupportedActions: unsupportedActions.length > 0 ? unsupportedActions : undefined,
       });
 
       if (unsupportedActionCount > 0) unsupportedControls++;
