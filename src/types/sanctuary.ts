@@ -103,6 +103,8 @@ export interface ImportedModelRecord {
   name: string;
   format: ImportedModelFormat;
   sourcePackage?: string;
+  /** Name of the primary asset extracted from a multi-asset UnityPackage. */
+  primaryAssetName?: string;
   data: ArrayBuffer;
   extraModels?: ExtraSubModel[];
   auxFiles: Record<string, ArrayBuffer>;
