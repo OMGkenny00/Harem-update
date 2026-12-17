@@ -691,6 +691,9 @@ export function createVrLeftHandMenu(
           const row = Math.floor(idx / 2);
           const x = 28 + col * 490;
           const y = contentTop + 62 + row * 86;
+          const itemLabel = item.folderHint
+            ? item.folderHint + ' / ' + item.label
+            : item.label;
 
           if (item.supportsSlider) {
             drawSliderCard(
@@ -699,7 +702,7 @@ export function createVrLeftHandMenu(
               y,
               474,
               76,
-              item.label,
+              itemLabel,
               item.value,
               folderMeta.accent,
               () => callbacks.onToggleItem(selected.instanceId, item.id),
@@ -712,7 +715,7 @@ export function createVrLeftHandMenu(
               y,
               474,
               76,
-              item.label,
+              itemLabel,
               item.active,
               folderMeta.accent,
               () => callbacks.onToggleItem(selected.instanceId, item.id),
