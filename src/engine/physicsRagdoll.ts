@@ -2881,6 +2881,9 @@ export class SanctuaryPhysicsWorld {
     const scaledRadius = shapeData.radius * inst.scale;
     const supportGap = Math.max(0.003, 0.0025 * inst.scale);
     let requiredCenterY = scaledRadius + supportGap;
+    let selectedSupportSurfaceY = 0;
+    let selectedSupportQueryY = 0;
+    let selectedSupportPenetration = 0;
 
     for (let si = 0; si < shapeData.offsets.length; si++) {
       const offset = shapeData.offsets[si];
@@ -2911,10 +2914,14 @@ export class SanctuaryPhysicsWorld {
       // capsule's support plane; Cannon's environment collision handles contact.
       if (surfacePenetration <= 0.001 || surfacePenetration > maxSupportCaptureDepth) continue;
 
-      requiredCenterY = Math.max(
-        requiredCenterY,
-        surfaceY + scaledRadius + supportGap - _cannonShapeOffsetWorld.y
-      );
+      const candidateCenterY =
+        surfaceY + scaledRadius + supportGap - _cannonShapeOffsetWorld.y;
+      if (candidateCenterY > requiredCenterY) {
+        requiredCenterY = candidateCenterY;
+        selectedSupportSurfaceY = surfaceY;
+        selectedSupportQueryY = queryY;
+        selectedSupportPenetration = surfacePenetration;
+      }
     }
 
     if (body.position.y < requiredCenterY) {
@@ -2934,7 +2941,9 @@ export class SanctuaryPhysicsWorld {
             modelId: inst.modelId,
             bodyPart: partKey,
             correctionMeters: Number(penetration.toFixed(3)),
-            surfaceHeight: Number((requiredCenterY - scaledRadius).toFixed(3)),
+            surfaceHeight: Number(selectedSupportSurfaceY.toFixed(3)),
+            queryHeight: Number(selectedSupportQueryY.toFixed(3)),
+            supportPenetration: Number(selectedSupportPenetration.toFixed(3)),
           });
         }
       }
