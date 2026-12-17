@@ -1346,6 +1346,7 @@ function parseUnityPrefabs(
       }
 
       const vrcFuryResult = parseVrcFuryToggleComponents(text, {
+        assetGuid: item.guid,
         resolveObjectRef: resolveObjRef,
         resolveAnimationTargets: (guid) => {
           const animationText = animByGuid.get(guid);
