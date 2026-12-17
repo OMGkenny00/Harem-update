@@ -2384,7 +2384,7 @@ function scoreHumanoidSkeleton(
     vertCount += vc;
     const meshName = obj.name || '';
     if (
-      /^(?:body|base(?:_?body)?|female_?body|male_?body|avatar_?body|torso|skin)(?:[._\\s-]*(?:\\d+|mesh|geo|main|v\\d+))*$/i.test(
+      /^(?:body|base(?:_?body)?|female_?body|male_?body|avatar_?body|torso|skin)(?:[._\s-]*(?:\d+|mesh|geo|main|v\d+))*$/i.test(
         meshName
       ) ||
       isBodyAnatomicalMeshName(meshName)
