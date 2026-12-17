@@ -11,6 +11,7 @@ import {
 import { createUnityPackageImportReport } from './unityPackageImportReport';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { normalizeFbxSkinning } from './fbxSkinning';
+import { captureFbxLoaderWarnings } from './fbxLoaderDiagnostics';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { TGALoader } from 'three/addons/loaders/TGALoader.js';
 import {
@@ -2878,10 +2879,11 @@ async function parseSingleSubModel(
   await yieldToMain();
   if (format === 'fbx') {
     const loader = new FBXLoader(manager);
-    const fbxGroup = loader.parse(data, '');
+    const fbxParse = captureFbxLoaderWarnings(() => loader.parse(data, ''));
+    const fbxGroup = fbxParse.value;
     const skinningAudits = normalizeFbxSkinning(fbxGroup);
     logDiagnostic(
-      skinningAudits.some((audit) =>
+      fbxParse.truncatedInfluenceGeometryCount > 0 || skinningAudits.some((audit) =>
         audit.invalidWeightCount > 0 ||
         audit.invalidBoneIndexCount > 0 ||
         audit.zeroWeightVertexCount > 0
@@ -2890,6 +2892,7 @@ async function parseSingleSubModel(
       'FBX skinning integrity normalization',
       {
         meshCount: skinningAudits.length,
+        truncatedInfluenceGeometryCount: fbxParse.truncatedInfluenceGeometryCount,
         normalizedVertexCount: skinningAudits.reduce((sum, audit) => sum + audit.normalizedVertexCount, 0),
         invalidWeightCount: skinningAudits.reduce((sum, audit) => sum + audit.invalidWeightCount, 0),
         invalidBoneIndexCount: skinningAudits.reduce((sum, audit) => sum + audit.invalidBoneIndexCount, 0),
