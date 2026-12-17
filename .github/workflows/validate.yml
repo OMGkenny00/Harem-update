@@ -29,5 +29,8 @@ jobs:
       - name: VRCFury importer tests
         run: npm run test:vrcfury
 
+      - name: Humanoid rig mapping tests
+        run: npm run test:rig
+
       - name: Production build
         run: npm run build
