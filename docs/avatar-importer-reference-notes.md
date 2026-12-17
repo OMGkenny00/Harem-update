@@ -19,6 +19,7 @@ Important implementation detail:
 - VRCFury explicitly builds the off clip as the inverse of the enabled clip. Therefore, a TurnOn action must not be discarded merely because the object starts active, and a TurnOff action must not be discarded merely because it starts inactive.
 - A single feature can have several actions, and unsupported actions must not cause supported actions on the same control to disappear silently.
 - Exclusive tags identify mutually exclusive choices. An exclusive-off item is the fallback choice when no other item in the group is active.
+- Separate Local State represents a distinct local action set and remote action set. Because this app controls the local avatar, the browser importer uses the local action set exactly when that option is enabled. An intentionally empty local action set must not fall back to the remote action set.
 
 The browser importer must preserve the menu label and folder, default state, all resolvable actions, exclusive-group metadata, and a visible warning for actions it cannot execute.
 
@@ -81,6 +82,6 @@ The VRCFury parser tests cover:
 - exclusive tags and the exclusive-off fallback;
 - filtering of unsupported VRChat-only menu entries.
 
-The folder-level batch UI now honours exclusive groups rather than bypassing them. The VR toggle cards also display the resolved target names and identify partial VRCFury controls.
+The folder-level batch UI now honours exclusive groups rather than bypassing them. The VR toggle cards also display the resolved target names, identify the originating control system (VRC, FURY or MA), and identify partial VRCFury controls. A post-load audit records mesh/skeleton counts, material and texture counts, visible character height, partial controls and unresolved menu controls.
 
 These tests validate parsing and state mapping. They do not replace testing actual UnityPackages and spawned avatars on Quest.
