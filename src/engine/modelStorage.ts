@@ -4767,7 +4767,11 @@ export async function loadAvatarFromRecord(
         }
       }
 
-      if (resolvedTargets.length === 0) continue;
+      const standaloneExclusiveOff =
+        ctrl.source === 'vrcfury' &&
+        Boolean(ctrl.exclusiveOffState) &&
+        (ctrl.exclusiveTags?.length ?? 0) > 0;
+      if (resolvedTargets.length === 0 && !standaloneExclusiveOff) continue;
 
       // VRCFury stores the enabled state as a set of actions. Apply its serialized
       // default state before the unified outfit-overlap pass so the preview matches
@@ -4815,7 +4819,7 @@ export async function loadAvatarFromRecord(
       }
 
       const firstT = resolvedTargets[0];
-      if (firstT.type === 'mesh') {
+      if (firstT?.type === 'mesh') {
         const allCore = resolvedTargets.every((t) => isCoreAnatomicalMesh(t.targetName));
         if (
           !ctrl.supportsSlider &&
@@ -4846,7 +4850,7 @@ export async function loadAvatarFromRecord(
   for (const { ctrl, resolvedTargets } of pendingVrcControls) {
     let initVal = ctrl.defaultValue;
     const firstT = resolvedTargets[0];
-    if (ctrl.source !== 'vrcfury' && firstT.type === 'mesh') {
+    if (ctrl.source !== 'vrcfury' && firstT?.type === 'mesh') {
       const mList = meshesById.get(`mesh:${firstT.targetName}`);
       if (mList && mList.length > 0) {
         const actualValue = mList[0].visible ? 1 : 0;
@@ -4859,7 +4863,7 @@ export async function loadAvatarFromRecord(
           initVal = Math.abs(actualValue - firstT.onValue) < Math.abs(actualValue - firstT.offValue) ? 1 : 0;
         }
       }
-    } else if (ctrl.source !== 'vrcfury' && firstT.type === 'blendshape') {
+    } else if (ctrl.source !== 'vrcfury' && firstT?.type === 'blendshape') {
       const bList = blendshapesById.get(`bs:${firstT.targetName}`);
       if (bList && bList.length > 0 && bList[0].mesh.morphTargetInfluences) {
         const actualValue = bList[0].mesh.morphTargetInfluences[bList[0].index] ?? 0;
@@ -4879,7 +4883,7 @@ export async function loadAvatarFromRecord(
       kind: 'vrc',
       category: ctrl.category,
       label: ctrl.label,
-      targetName: firstT.targetName,
+      targetName: firstT?.targetName ?? ctrl.label,
       active: initVal > 0.02,
       value: initVal,
       supportsSlider: ctrl.supportsSlider,
