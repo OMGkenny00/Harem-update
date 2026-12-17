@@ -645,8 +645,6 @@ function parseMetaRecycleNames(metaText: string): Map<string, string> {
   return map;
 }
 
-interface UnityYamlAsset {
-
 interface UnityManagedReferenceEntry {
   rid: string;
   className: string;
@@ -657,11 +655,11 @@ interface UnityManagedReferenceEntry {
 
 function parseUnityManagedReferences(componentText: string): Map<string, UnityManagedReferenceEntry> {
   const result = new Map<string, UnityManagedReferenceEntry>();
-  const header = componentText.match(/^([ \\t]*)RefIds:\\s*$/m);
+  const header = componentText.match(/^([ \t]*)RefIds:\s*$/m);
   if (!header || header.index === undefined) return result;
 
   const indent = header[1];
-  const marker = new RegExp('^' + indent + '-\\\\s*rid:\\\\s*(-?\\\\d+)\\\\s*$', 'gm');
+  const marker = new RegExp('^' + indent + '-\\s*rid:\\s*(-?\\d+)\\s*$', 'gm');
   const entriesText = componentText.slice(header.index + header[0].length);
   const matches = Array.from(entriesText.matchAll(marker));
 
@@ -671,9 +669,9 @@ function parseUnityManagedReferences(componentText: string): Map<string, UnityMa
     const start = (current.index ?? 0) + current[0].length;
     const end = i + 1 < matches.length ? (matches[i + 1].index ?? entriesText.length) : entriesText.length;
     const block = entriesText.slice(start, end);
-    const typeMatch = block.match(/^\\s*type:\\s*\\{\\s*class:\\s*([^,}]+),\\s*ns:\\s*([^,}]+),\\s*asm:\\s*([^}]+)\\}/m);
+    const typeMatch = block.match(/^\s*type:\s*\{\s*class:\s*([^,}]+),\s*ns:\s*([^,}]+),\s*asm:\s*([^}]+)\}/m);
     if (!typeMatch) continue;
-    const dataMatch = block.match(/^\\s*data:\\s*\\r?\\n([\\s\\S]*)$/m);
+    const dataMatch = block.match(/^\s*data:\s*\r?\n([\s\S]*)$/m);
     result.set(rid, {
       rid,
       className: typeMatch[1].trim(),
@@ -687,8 +685,8 @@ function parseUnityManagedReferences(componentText: string): Map<string, UnityMa
 }
 
 function readUnityYamlScalar(text: string, key: string): string | undefined {
-  for (const line of text.split(/\\r?\\n/)) {
-    const match = line.match(/^\\s*([A-Za-z0-9_]+):\\s*(.*?)\\s*$/);
+  for (const line of text.split(/\r?\n/)) {
+    const match = line.match(/^\s*([A-Za-z0-9_]+):\s*(.*?)\s*$/);
     if (match && match[1] === key) {
       return match[2].trim().replace(/^['"]|['"]$/g, '');
     }
@@ -704,7 +702,7 @@ function readUnityYamlBool(text: string, key: string, fallback = false): boolean
 
 function isUnsupportedAvatarMenuPath(value: string): boolean {
   // GoGo Loco is a separate VRChat locomotion/pose system, not an avatar appearance toggle.
-  return /gogoloco|go[\\s_-]*go[\\s_-]*loco/i.test(value);
+  return /gogoloco|go[\s_-]*go[\s_-]*loco/i.test(value);
 }
 
 interface UnityYamlAsset {
@@ -1372,18 +1370,18 @@ function parseUnityPrefabs(
       const VRC_FURY_SCRIPT_GUID = 'd9e94e501a2d4c95bff3d5601013d923';
       for (let i = 1; i < componentBlocks.length; i++) {
         const component = componentBlocks[i];
-        if (/m_Enabled:\\s*0\\b/.test(component)) continue;
-        const scriptGuid = component.match(/m_Script:\\s*\\{[^}]*guid:\\s*([0-9a-fA-F]{32})/i)?.[1]?.toLowerCase();
+        if (/m_Enabled:\s*0\b/.test(component)) continue;
+        const scriptGuid = component.match(/m_Script:\s*\{[^}]*guid:\s*([0-9a-fA-F]{32})/i)?.[1]?.toLowerCase();
         if (scriptGuid !== VRC_FURY_SCRIPT_GUID) continue;
 
         const managedRefs = parseUnityManagedReferences(component);
-        const contentRid = component.match(/content:\\s*\\{\\s*rid:\\s*(-?\\d+)/)?.[1];
+        const contentRid = component.match(/content:\s*\{\s*rid:\s*(-?\d+)/)?.[1];
         const feature = (contentRid ? managedRefs.get(contentRid) : undefined) ??
           Array.from(managedRefs.values()).find((entry) => entry.namespace === 'VF.Model.Feature');
         if (!feature) continue;
 
         if (feature.className === 'FullController') {
-          const menuRefs = Array.from(feature.data.matchAll(/menu:\\s*\\{[^}]*guid:\\s*([0-9a-fA-F]{32})[^}]*\\}/g));
+          const menuRefs = Array.from(feature.data.matchAll(/menu:\s*\{[^}]*guid:\s*([0-9a-fA-F]{32})[^}]*\}/g));
           for (let menuIndex = 0; menuIndex < menuRefs.length; menuIndex++) {
             const menuRef = menuRefs[menuIndex];
             const nextIndex = menuRefs[menuIndex + 1]?.index ?? feature.data.length;
@@ -1391,7 +1389,7 @@ function parseUnityPrefabs(
             const prefix = readUnityYamlScalar(entryText, 'prefix') ?? '';
             const guid = menuRef[1].toLowerCase();
             if (guid && !isUnsupportedAvatarMenuPath(prefix)) {
-              vrcMenuRoots.push({ guid, prefix: prefix.replace(/\\s*\\/\\s*/g, ' / ').trim() });
+              vrcMenuRoots.push({ guid, prefix: prefix.replace(/\s*\/\s*/g, ' / ').trim() });
             }
           }
           continue;
@@ -1412,9 +1410,9 @@ function parseUnityPrefabs(
           ? Math.max(0, Math.min(1, Number.isFinite(defaultSliderValue) ? defaultSliderValue : 0))
           : readUnityYamlBool(feature.data, 'defaultOn') ? 1 : 0;
 
-        const actionsMatch = feature.data.match(/actions:\\s*\\r?\\n((?:[ \\t]*-\\s*rid:\\s*-?\\d+[ \\t]*(?:\\r?\\n|$))+)/);
+        const actionsMatch = feature.data.match(/actions:\s*\r?\n((?:[ \t]*-\s*rid:\s*-?\d+[ \t]*(?:\r?\n|$))+)/);
         if (!actionsMatch) continue;
-        const actionRids = Array.from(actionsMatch[1].matchAll(/rid:\\s*(-?\\d+)/g)).map((match) => match[1]);
+        const actionRids = Array.from(actionsMatch[1].matchAll(/rid:\s*(-?\d+)/g)).map((match) => match[1]);
         const targets: VrcActionTarget[] = [];
 
         for (const actionRid of actionRids) {
@@ -1427,7 +1425,7 @@ function parseUnityPrefabs(
           if (readUnityYamlBool(action.data, 'remoteOnly')) continue;
 
           if (action.className === 'ObjectToggleAction') {
-            const objectRef = action.data.match(/obj:\\s*\\{[^}]*fileID:\\s*(-?\\d+)(?:,\\s*guid:\\s*([0-9a-fA-F]{32}))?[^}]*\\}/);
+            const objectRef = action.data.match(/obj:\s*\{[^}]*fileID:\s*(-?\d+)(?:,\s*guid:\s*([0-9a-fA-F]{32}))?[^}]*\}/);
             if (!objectRef || objectRef[1] === '0') continue;
             const targetName = resolveObjRef(objectRef[1], objectRef[2]);
             if (!targetName) continue;
@@ -1446,7 +1444,7 @@ function parseUnityPrefabs(
               offValue: 1 - onValue,
             });
           } else if (action.className === 'AnimationClipAction') {
-            const clipGuid = action.data.match(/clip:\\s*\\{[^}]*guid:\\s*([0-9a-fA-F]{32})/i)?.[1]?.toLowerCase();
+            const clipGuid = action.data.match(/clip:\s*\{[^}]*guid:\s*([0-9a-fA-F]{32})/i)?.[1]?.toLowerCase();
             if (!clipGuid) continue;
             const animationText = animByGuid.get(clipGuid);
             if (animationText) targets.push(...parseUnityAnimTargets(animationText));
@@ -1546,25 +1544,24 @@ function parseUnityPrefabs(
 
 function parseUnityAnimTargets(animText: string): VrcActionTarget[] {
   const targets: VrcActionTarget[] = [];
-  const curveBlocks = animText.split(/-\\s*curve:\\s*\\r?\\n/);
+  const curveBlocks = animText.split(/-\s*curve:\s*\r?\n/);
   const normalizeWeight = (value: number): number =>
     value > 1.5 ? Math.max(0, Math.min(1, value / 100)) : Math.max(0, Math.min(1, value));
 
   for (let i = 1; i < curveBlocks.length; i++) {
     const blk = curveBlocks[i];
-    const attrM = blk.match(/attribute:\\s*([^\\r\\n]+)/);
-    const pathM = blk.match(/path:\\s*([^\\r\\n]*)/);
+    const attrM = blk.match(/attribute:\s*([^\r\n]+)/);
+    const pathM = blk.match(/path:\s*([^\r\n]*)/);
     if (!attrM) continue;
 
     const attr = attrM[1].trim().replace(/^['"]|['"]$/g, '');
     const rawPath = (pathM ? pathM[1] : '').trim().replace(/^['"]|['"]$/g, '');
     const leafName = getBaseName(rawPath);
-    const curveSection = blk.match(/m_Curve:\\s*\\r?\\n([\\s\\S]*?)(?=\\r?\\n\\s*[A-Za-z_][A-Za-z0-9_]*:|$)/);
-    const values = curveSection
-      ? Array.from(curveSection[1].matchAll(/\\bvalue:\\s*([\\d.eE+-]+)/g))
-          .map((match) => Number(match[1]))
-          .filter(Number.isFinite)
-      : [];
+    const curveStart = blk.indexOf('m_Curve:');
+    const curveText = curveStart >= 0 ? blk.slice(curveStart) : '';
+    const values = Array.from(curveText.matchAll(/^\s*value:\s*([\d.eE+-]+)/gm))
+      .map((match) => Number(match[1]))
+      .filter(Number.isFinite);
     if (values.length === 0) continue;
 
     const firstValue = values[0];
