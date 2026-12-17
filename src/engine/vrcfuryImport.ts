@@ -5,6 +5,7 @@ import type {
 } from '../types/sanctuary';
 
 export interface VrcFuryParserOptions {
+  assetGuid?: string;
   resolveObjectRef: (fileId: string, guid?: string) => string | undefined;
   resolveAnimationTargets: (guid: string) => VrcActionTarget[];
   isInitiallyActive: (targetName: string) => boolean;
@@ -350,7 +351,9 @@ export function parseVrcFuryToggleComponents(
         pathParts.folderHint ?? '',
         supportsSlider
       );
-      const idSlug = (componentId + '_' + menuPath + '_' + toggleEntry.rid).replace(/[^a-zA-Z0-9_-]+/g, '_');
+      const assetScope = options.assetGuid?.slice(0, 12) ?? 'unscoped';
+      const idSlug = (assetScope + '_' + componentId + '_' + menuPath + '_' + toggleEntry.rid)
+        .replace(/[^a-zA-Z0-9_-]+/g, '_');
 
       controls.push({
         id: 'vrcfury:' + idSlug,
