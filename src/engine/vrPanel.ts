@@ -743,7 +743,7 @@ export function createVrLeftHandMenu(
               'Reset Folder OFF',
               false,
               '#be123c',
-              () => callbacks.onBatchFolderToggle(selected.instanceId, activeSubfolder!, false),
+              () => callbacks.onBatchFolderToggle(selected.instanceId, activeFolder!, activeSubfolder!, false),
               18
             );
           }
