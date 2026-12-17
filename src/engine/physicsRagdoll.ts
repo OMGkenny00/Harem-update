@@ -2678,14 +2678,32 @@ export class SanctuaryPhysicsWorld {
     let skinnedMeshCount = 0;
     let softAttributeMeshCount = 0;
     let softAttributeVertexCount = 0;
+    let softWeightedMeshCount = 0;
+    let softWeightedVertexCount = 0;
+    const softWeightVertexCountsByChannel = { hair: 0, cloth: 0, breast: 0, glute: 0 };
     visualRoot.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh)) return;
       if (obj instanceof THREE.SkinnedMesh) skinnedMeshCount++;
       const softAttr = obj.geometry?.getAttribute('aSoftPhys');
-      if (softAttr) {
-        softAttributeMeshCount++;
-        softAttributeVertexCount += softAttr.count;
+      if (!softAttr) return;
+      softAttributeMeshCount++;
+      softAttributeVertexCount += softAttr.count;
+      let meshHasSoftWeights = false;
+      for (let vi = 0; vi < softAttr.count; vi++) {
+        const hairWeight = Math.abs(softAttr.getX(vi));
+        const clothWeight = Math.abs(softAttr.getY(vi));
+        const breastWeight = Math.abs(softAttr.getZ(vi));
+        const gluteWeight = Math.abs(softAttr.getW(vi));
+        if (hairWeight > 0.01) softWeightVertexCountsByChannel.hair++;
+        if (clothWeight > 0.01) softWeightVertexCountsByChannel.cloth++;
+        if (breastWeight > 0.01) softWeightVertexCountsByChannel.breast++;
+        if (gluteWeight > 0.01) softWeightVertexCountsByChannel.glute++;
+        if (hairWeight + clothWeight + breastWeight + gluteWeight > 0.02) {
+          softWeightedVertexCount++;
+          meshHasSoftWeights = true;
+        }
       }
+      if (meshHasSoftWeights) softWeightedMeshCount++;
     });
     meshRoleMap.forEach((role) => {
       meshRoleCounts[role] = (meshRoleCounts[role] ?? 0) + 1;
@@ -2704,6 +2722,9 @@ export class SanctuaryPhysicsWorld {
       skinnedMeshCount,
       softAttributeMeshCount,
       softAttributeVertexCount,
+      softWeightedMeshCount,
+      softWeightedVertexCount,
+      softWeightVertexCountsByChannel,
       softPhysicsBoneCount: clothBones.length,
       softPhysicsBoneCountsByKind: clothKindCounts,
       softPhysicsBones: clothBones.slice(0, 48).map((cb) => ({
