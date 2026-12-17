@@ -163,7 +163,7 @@ function parseMenuPath(path: string): { label: string; folderHint?: string } {
 
 function parseComponentToggleRefs(componentText: string): string[] {
   const contentMatch = componentText.match(
-    /\bcontent:\s*(?:\{\s*rid:\s*(-?\d+)|\r?\n\s*rid:\s*(-?\d+))/
+    /\bcontent:(?:[ \t]*\{\s*rid:\s*(-?\d+)|\r?\n[ \t]+rid:\s*(-?\d+))/
   );
   if (contentMatch) return [contentMatch[1] ?? contentMatch[2]];
 
