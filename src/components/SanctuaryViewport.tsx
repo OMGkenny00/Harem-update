@@ -946,6 +946,7 @@ export const SanctuaryViewport = forwardRef<
       },
       onBatchFolderToggle: (
         instanceId: string,
+        category: ToggleCategory,
         folderPath: string,
         active: boolean
       ) => {
@@ -955,6 +956,7 @@ export const SanctuaryViewport = forwardRef<
         if (!inst) return;
 
         inst.toggles.forEach((it) => {
+          if (it.category !== category) return;
           if ((it.folderHint?.trim() ?? '') !== folderPath) return;
           if (active) {
             if (it.supportsSlider) return;
