@@ -29,6 +29,7 @@ import {
   createRoomsAndLighting,
   RoomEnvironmentBundle,
 } from '../engine/roomBuilder';
+import { applyExclusiveToggleValue, normalizeExclusiveToggleGroups } from '../engine/vrcfuryImport';
 import { createVrLeftHandMenu, VrLeftHandMenu } from '../engine/vrPanel';
 import {
   CharacterPhysicsMode,
@@ -783,6 +784,16 @@ export const SanctuaryViewport = forwardRef<
       );
     };
 
+    const applyToggleWithExclusivity = (
+      inst: PhysicsCharacterInstance,
+      item: ModelToggleItem,
+      rawValue: number
+    ) => {
+      applyExclusiveToggleValue(inst.toggles, item, rawValue, (target, value) => {
+        applyToggleNumericValue(inst, target, value);
+      });
+    };
+
     const vrMenu = createVrLeftHandMenu({
       onSpawnModel: (modelId) => {
         void spawnModelInternal(modelId);
@@ -903,7 +914,7 @@ export const SanctuaryViewport = forwardRef<
         const item = inst.toggles.find((t) => t.id === toggleId);
         if (!item) return;
 
-        applyToggleNumericValue(inst, item, item.active ? 0 : 1);
+        applyToggleWithExclusivity(inst, item, item.active ? 0 : 1);
         saveModelTogglePreset(inst.modelId, inst.toggles);
         refreshVrMenu();
       },
@@ -916,7 +927,7 @@ export const SanctuaryViewport = forwardRef<
         if (!item) return;
         if (Math.abs(item.value - value) < 0.008) return;
 
-        applyToggleNumericValue(inst, item, value);
+        applyToggleWithExclusivity(inst, item, value);
         saveModelTogglePreset(inst.modelId, inst.toggles);
         refreshVrMenu();
       },
@@ -934,12 +945,12 @@ export const SanctuaryViewport = forwardRef<
           if (it.category !== category) return;
           // "All ON" ONLY enables wearable/VRC switch toggles—never mass-enables sliders or "Hide/Remove" toggles!
           if (active) {
-            if (it.supportsSlider) return;
+            if (it.supportsSlider || (it.exclusiveTags?.length ?? 0) > 0) return;
             if (/^(?:off|hide|remove|no|censor|collider)[_\s-]/i.test(it.targetName)) return;
             if (/^(?:off|hide|remove|no\s)/i.test(it.label)) return;
             if (it.vrcTargets?.[0]?.type === 'mesh' && it.vrcTargets[0].onValue === 0) return;
           }
-          applyToggleNumericValue(inst, it, active ? 1 : 0);
+          applyToggleWithExclusivity(inst, it, active ? 1 : 0);
         });
         saveModelTogglePreset(inst.modelId, inst.toggles);
         refreshVrMenu();
@@ -979,8 +990,11 @@ export const SanctuaryViewport = forwardRef<
         } else {
           inst.toggles.forEach((it, index) => {
             const defaultValue =
-              inst.defaultToggleValues[index] ?? (it.supportsSlider ? 0 : 1);
+              inst.defaultToggleValues[index] ?? it.defaultValue ?? (it.supportsSlider ? 0 : 1);
             applyToggleNumericValue(inst, it, defaultValue);
+          });
+          normalizeExclusiveToggleGroups(inst.toggles, (item, value) => {
+            applyToggleNumericValue(inst, item, value);
           });
         }
         saveModelTogglePreset(inst.modelId, inst.toggles);
