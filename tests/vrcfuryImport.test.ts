@@ -157,6 +157,9 @@ assert.deepEqual(
 assert.equal(parsed.controls.some((control) => control.label === 'GoGo Loco'), false);
 assert.equal(parsed.controls.some((control) => control.label === 'Move'), false);
 assert.equal(parsed.ignoredControls, 2, 'ignored VRChat-only toggle and Full Controller menu are counted');
+assert.equal(parsed.scriptComponentsFound, 5, 'all enabled VRCFury components are discovered');
+assert.equal(parsed.managedReferenceComponentsFound, 5, 'all VRCFury serialized reference graphs are found');
+assert.equal(parsed.toggleFeaturesFound, 4, 'all serialized toggle feature nodes are counted');
 
 // Verify the same exclusive-group helper used by the runtime.
 const makeToggle = (
