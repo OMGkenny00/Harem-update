@@ -32,5 +32,8 @@ jobs:
       - name: Humanoid rig mapping tests
         run: npm run test:rig
 
+      - name: UnityPackage dependency selection tests
+        run: npm run test:selection
+
       - name: Production build
         run: npm run build
