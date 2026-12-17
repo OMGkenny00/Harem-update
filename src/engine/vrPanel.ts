@@ -448,23 +448,28 @@ export function createVrLeftHandMenu(
         ctx.font = '600 18px "Plus Jakarta Sans", sans-serif';
         ctx.textAlign = 'left';
         ctx.fillText('Switch body on the selected avatar:', 28, contentTop + 88);
-        const visibleAssets = packageAssets.slice(0, 4);
+        const packageChoices = [
+          { value: '__combined__', label: 'Combine all' },
+          ...packageAssets.slice(0, 3).map((assetName) => ({ value: assetName, label: assetName })),
+        ];
         const gap = 8;
-        const btnW = (968 - gap * (visibleAssets.length - 1)) / visibleAssets.length;
-        visibleAssets.forEach((assetName, idx) => {
-          const active = selectedModel.unityPackageSelection?.mode === 'single' &&
-            selectedModel.unityPackageSelection.assetName === assetName;
+        const btnW = (968 - gap * (packageChoices.length - 1)) / packageChoices.length;
+        packageChoices.forEach((choice, idx) => {
+          const active = choice.value === '__combined__'
+            ? selectedModel.unityPackageSelection?.mode !== 'single'
+            : selectedModel.unityPackageSelection?.mode === 'single' &&
+              selectedModel.unityPackageSelection.assetName === choice.value;
           drawBtn(
             `package-asset-${selected.modelId}-${idx}`,
             28 + idx * (btnW + gap),
             contentTop + 108,
             btnW,
             44,
-            assetName,
+            choice.label,
             active,
             '#8b5cf6',
             () => {
-              if (!active) callbacks.onSelectPackageAsset(selected.instanceId, assetName);
+              if (!active) callbacks.onSelectPackageAsset(selected.instanceId, choice.value);
             },
             16
           );
