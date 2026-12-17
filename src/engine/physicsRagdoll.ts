@@ -2,7 +2,7 @@ import { VRM, VRMHumanBoneName } from '@pixiv/three-vrm';
 import * as CANNON from 'cannon-es';
 import * as THREE from 'three';
 import { logDiagnostic } from './diagnostics';
-import { getHumanoidBoneSide, normalizeHumanoidBoneLabel } from './humanoidBoneNames';
+import { getHumanoidBoneSide, normalizeHumanoidBoneLabel, selectBestHumanoidBoneCandidate } from './humanoidBoneNames';
 import {
   CharacterPhysicsMode,
   GrabBehavior,
@@ -7053,6 +7053,23 @@ function extractMappedBones(root: THREE.Group, vrm: VRM | null): MappedBones {
   });
 
   const used = new Set<THREE.Object3D>();
+  const boneSet = new Set(allBones);
+  const descendantBoneCounts = new Map<THREE.Object3D, number>();
+  allBones.forEach((bone) => descendantBoneCounts.set(bone, 0));
+  // Count actual bone descendants once. This lets duplicate names in accessory,
+  // hair, and facial sub-rigs lose to the structurally central avatar chain.
+  allBones.forEach((bone) => {
+    let ancestor = bone.parent;
+    while (ancestor && ancestor !== root) {
+      if (boneSet.has(ancestor)) {
+        descendantBoneCounts.set(
+          ancestor,
+          (descendantBoneCounts.get(ancestor) ?? 0) + 1
+        );
+      }
+      ancestor = ancestor.parent;
+    }
+  });
   const isDescendantOf = (
     node: THREE.Object3D | null,
     ancestor: THREE.Object3D | null
@@ -7070,14 +7087,21 @@ function extractMappedBones(root: THREE.Group, vrm: VRM | null): MappedBones {
     pattern: RegExp,
     exclude?: RegExp
   ): THREE.Object3D | null => {
-    const match = allBones.find(
+    const candidates = allBones.filter(
       (bone) =>
         !used.has(bone) &&
         pattern.test(bone.name) &&
         (!exclude || !exclude.test(bone.name))
     );
+    const match = selectBestHumanoidBoneCandidate(
+      candidates.map((bone) => ({
+        value: bone,
+        specificity: 1,
+        descendantCount: descendantBoneCounts.get(bone) ?? 0,
+      }))
+    );
     if (match) used.add(match);
-    return match ?? null;
+    return match;
   };
 
   // Side-specific lookup is intentionally strict. Matching "arm" as a substring
@@ -7095,17 +7119,16 @@ function extractMappedBones(root: THREE.Group, vrm: VRM | null): MappedBones {
       return true;
     });
 
-    // Prefer the most semantically specific name if an exporter supplies both
-    // a generic arm node and a named upper-arm/forearm node.
-    candidates.sort((a, b) => {
-      const aLabel = normalizeHumanoidBoneLabel(a.name);
-      const bLabel = normalizeHumanoidBoneLabel(b.name);
-      const aSpecific = aLabel.length;
-      const bSpecific = bLabel.length;
-      return bSpecific - aSpecific;
-    });
-
-    const match = candidates[0] ?? null;
+    // Prefer a semantically specific label, then the candidate that owns the
+    // strongest descendant chain. Equal candidates remain unmapped instead of
+    // selecting an arbitrary duplicate from an accessory sub-rig.
+    const match = selectBestHumanoidBoneCandidate(
+      candidates.map((bone) => ({
+        value: bone,
+        specificity: normalizeHumanoidBoneLabel(bone.name).length,
+        descendantCount: descendantBoneCounts.get(bone) ?? 0,
+      }))
+    );
     if (match) used.add(match);
     return match;
   };

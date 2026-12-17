@@ -65,3 +65,30 @@ export function normalizeHumanoidBoneLabel(rawName: string): string {
     .replace(/(?:膝|ひざ)/g, 'knee')
     .toLowerCase();
 }
+
+
+/**
+ * Select a bone candidate using semantic specificity first, then the size of
+ * its descendant chain. A tie is treated as ambiguous rather than depending
+ * on traversal order (which can change when exporters reorder the hierarchy).
+ */
+export function selectBestHumanoidBoneCandidate<T>(
+  candidates: Array<{ value: T; specificity: number; descendantCount: number }>
+): T | null {
+  if (candidates.length === 0) return null;
+  const ranked = candidates.slice().sort(
+    (a, b) =>
+      b.specificity - a.specificity ||
+      b.descendantCount - a.descendantCount
+  );
+  const best = ranked[0];
+  const runnerUp = ranked[1];
+  if (
+    runnerUp &&
+    runnerUp.specificity === best.specificity &&
+    runnerUp.descendantCount === best.descendantCount
+  ) {
+    return null;
+  }
+  return best.value;
+}
