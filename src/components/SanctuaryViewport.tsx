@@ -783,6 +783,56 @@ export const SanctuaryViewport = forwardRef<
       );
     };
 
+    const applyToggleWithExclusivity = (
+      inst: PhysicsCharacterInstance,
+      item: ModelToggleItem,
+      rawValue: number
+    ) => {
+      const nextValue = Math.max(0, Math.min(1, rawValue));
+      const activating = nextValue > 0.02;
+      const tags = item.exclusiveTags ?? [];
+      const group = tags.length > 0
+        ? inst.toggles.filter((candidate) =>
+            candidate.id === item.id ||
+            (candidate.exclusiveTags ?? []).some((tag) => tags.includes(tag))
+          )
+        : [item];
+
+      if (activating && tags.length > 0) {
+        group.forEach((peer) => {
+          if (peer.id !== item.id) {
+            applyToggleNumericValue(inst, peer, 0);
+          }
+        });
+      }
+
+      applyToggleNumericValue(inst, item, nextValue);
+
+      if (tags.length === 0) return;
+      const offStates = group.filter((candidate) => candidate.exclusiveOffState);
+
+      if (activating && !item.exclusiveOffState) {
+        offStates.forEach((offState) => {
+          applyToggleNumericValue(inst, offState, 0);
+        });
+      } else if (activating && item.exclusiveOffState) {
+        group.forEach((peer) => {
+          if (peer.id !== item.id && !peer.exclusiveOffState) {
+            applyToggleNumericValue(inst, peer, 0);
+          }
+        });
+      } else {
+        offStates.forEach((offState) => {
+          const alternatives = group.filter(
+            (candidate) => candidate.id !== offState.id && !candidate.exclusiveOffState
+          );
+          if (alternatives.every((candidate) => !candidate.active)) {
+            applyToggleNumericValue(inst, offState, 1);
+          }
+        });
+      }
+    };
+
     const vrMenu = createVrLeftHandMenu({
       onSpawnModel: (modelId) => {
         void spawnModelInternal(modelId);
@@ -903,7 +953,7 @@ export const SanctuaryViewport = forwardRef<
         const item = inst.toggles.find((t) => t.id === toggleId);
         if (!item) return;
 
-        applyToggleNumericValue(inst, item, item.active ? 0 : 1);
+        applyToggleWithExclusivity(inst, item, item.active ? 0 : 1);
         saveModelTogglePreset(inst.modelId, inst.toggles);
         refreshVrMenu();
       },
@@ -916,7 +966,7 @@ export const SanctuaryViewport = forwardRef<
         if (!item) return;
         if (Math.abs(item.value - value) < 0.008) return;
 
-        applyToggleNumericValue(inst, item, value);
+        applyToggleWithExclusivity(inst, item, value);
         saveModelTogglePreset(inst.modelId, inst.toggles);
         refreshVrMenu();
       },
@@ -934,7 +984,7 @@ export const SanctuaryViewport = forwardRef<
           if (it.category !== category) return;
           // "All ON" ONLY enables wearable/VRC switch toggles—never mass-enables sliders or "Hide/Remove" toggles!
           if (active) {
-            if (it.supportsSlider) return;
+            if (it.supportsSlider || (it.exclusiveTags?.length ?? 0) > 0) return;
             if (/^(?:off|hide|remove|no|censor|collider)[_\s-]/i.test(it.targetName)) return;
             if (/^(?:off|hide|remove|no\s)/i.test(it.label)) return;
             if (it.vrcTargets?.[0]?.type === 'mesh' && it.vrcTargets[0].onValue === 0) return;
@@ -953,7 +1003,8 @@ export const SanctuaryViewport = forwardRef<
           resetPooledAvatarToggles(inst.modelId);
         } else {
           inst.toggles.forEach((it) => {
-            applyToggleNumericValue(inst, it, it.supportsSlider ? 0 : 1);
+            const resetValue = it.defaultValue ?? (it.supportsSlider ? 0 : 1);
+            applyToggleNumericValue(inst, it, resetValue);
           });
         }
         refreshVrMenu();
