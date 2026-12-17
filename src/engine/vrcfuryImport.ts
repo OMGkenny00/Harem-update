@@ -440,3 +440,62 @@ export function parseVrcFuryToggleComponents(
     ignoredControls,
   };
 }
+
+
+/**
+ * Apply one toggle value while enforcing VRCFury exclusive-tag groups.
+ * The callback must update both the scene target and the item's active/value fields.
+ */
+export function applyExclusiveToggleValue(
+  toggles: ModelToggleItem[],
+  item: ModelToggleItem,
+  rawValue: number,
+  applyValue: (target: ModelToggleItem, value: number) => void
+): void {
+  const value = Math.max(0, Math.min(1, rawValue));
+  const tags = item.exclusiveTags ?? [];
+  if (value > 0.02 && tags.length > 0) {
+    const affected = toggles.filter(
+      (candidate) =>
+        candidate.id !== item.id &&
+        (candidate.exclusiveTags ?? []).some((tag) => tags.includes(tag))
+    );
+    affected.forEach((candidate) => applyValue(candidate, 0));
+  }
+
+  applyValue(item, value);
+  normalizeExclusiveToggleGroups(toggles, applyValue);
+}
+
+export function normalizeExclusiveToggleGroups(
+  toggles: ModelToggleItem[],
+  applyValue: (item: ModelToggleItem, value: number) => void
+): void {
+  const allTags = new Set<string>();
+  for (const item of toggles) {
+    for (const tag of item.exclusiveTags ?? []) allTags.add(tag);
+  }
+
+  for (const tag of allTags) {
+    const members = toggles.filter((item) => (item.exclusiveTags ?? []).includes(tag));
+    const activeChoice = members.find((item) => item.active && !item.exclusiveOffState);
+    const offStates = members.filter((item) => item.exclusiveOffState);
+
+    if (activeChoice) {
+      members.forEach((item) => {
+        if (item.id !== activeChoice.id && item.active) applyValue(item, 0);
+      });
+      continue;
+    }
+
+    // "None" is a real menu choice: keep exactly one exclusive-off control
+    // selected whenever no ordinary member of the group is active.
+    const activeOffState = offStates.find((item) => item.active) ?? offStates[0];
+    if (activeOffState) {
+      offStates.forEach((item) => {
+        if (item.id !== activeOffState.id && item.active) applyValue(item, 0);
+      });
+      if (!activeOffState.active) applyValue(activeOffState, 1);
+    }
+  }
+}
