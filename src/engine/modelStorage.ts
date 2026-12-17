@@ -1,6 +1,7 @@
 import { VRM, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import { ungzip } from 'pako';
 import * as THREE from 'three';
+import { logDiagnostic } from './diagnostics';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { TGALoader } from 'three/addons/loaders/TGALoader.js';
@@ -2960,6 +2961,9 @@ function attachExtraModelToPrimary(
   primaryRoot.updateMatrixWorld(true);
   extraRoot.updateMatrixWorld(true);
   const oldExtraWorldMat = extraRoot.matrixWorld.clone();
+  let removedDuplicateBodyMeshes = 0;
+  let removedExactDuplicateMeshes = 0;
+  const removedMeshNames: string[] = [];
 
   const primaryMeshes: {
     normName: string;
@@ -3330,10 +3334,10 @@ function attachExtraModelToPrimary(
         tmpExtraBox.getSize(tmpExtraSize);
       }
 
-      // Only discard a secondary mesh when it is a near-exact duplicate of a
-      // primary mesh with the same normalized name, vertex count and world bounds.
-      // Spatial overlap alone is not enough: tight clothing often occupies the
-      // same volume as the body and must be preserved.
+      // First remove byte/topology-independent exact duplicates, then remove
+      // anatomical body meshes that occupy the same anatomical region as the
+      // already-selected primary. The latter catches alternate FBX exports
+      // whose body meshes have different names or vertex counts.
       const isExactNamedMeshDuplicate =
         hasBounds &&
         primVc !== undefined &&
@@ -3348,15 +3352,71 @@ function attachExtraModelToPrimary(
           );
         });
 
-      if (isExactNamedMeshDuplicate) {
+      const primaryAnatomyMeshes = primaryMeshes.filter((pm) => {
+        return (
+          isGeneralAnatomicalBaseName(pm.name) ||
+          (pm.size.y > primaryCharH * 0.55 &&
+            !isWearableOutfitRegionMeshName(pm.name) &&
+            !isUtilityMeshName(pm.name))
+        );
+      });
+      const isExplicitAnatomy = isGeneralAnatomicalBaseName(mName);
+      const extraAssetLooksLikeWearable =
+        isAddonAssetPath(extraName) && !isBaseBodyAssetPath(extraName);
+      const isGenericFullBodyMesh =
+        hasBounds &&
+        !extraAssetLooksLikeWearable &&
+        !isWearableOutfitRegionMeshName(mName) &&
+        !isUtilityMeshName(mName) &&
+        tmpExtraSize.y > primaryCharH * 0.70 &&
+        tmpExtraCenter.y > primaryCharBox.min.y + primaryCharH * 0.16 &&
+        tmpExtraCenter.y < primaryCharBox.min.y + primaryCharH * 0.86;
+
+      const isOverlappingAnatomicalDuplicate =
+        hasBounds &&
+        primaryAnatomyMeshes.length > 0 &&
+        (isExplicitAnatomy || isGenericFullBodyMesh) &&
+        primaryAnatomyMeshes.some((pm) => {
+          const ov = computeBoxOverlapRatio(pm.box, tmpExtraBox);
+          const heightRatio =
+            Math.min(pm.size.y, tmpExtraSize.y) /
+            Math.max(0.001, Math.max(pm.size.y, tmpExtraSize.y));
+          return (
+            ov.yOverlap >= (isGenericFullBodyMesh ? 0.72 : 0.58) &&
+            ov.xzOverlap >= 0.52 &&
+            heightRatio >= (isGenericFullBodyMesh ? 0.62 : 0.12)
+          );
+        });
+
+      if (isExactNamedMeshDuplicate || isOverlappingAnatomicalDuplicate) {
         duplicateMeshCount++;
         duplicateMeshSet.add(obj);
+        if (isOverlappingAnatomicalDuplicate && !isExactNamedMeshDuplicate) {
+          removedDuplicateBodyMeshes++;
+        } else {
+          removedExactDuplicateMeshes++;
+        }
+        removedMeshNames.push(mName || '(unnamed mesh)');
       }
     }
   });
 
+  logDiagnostic('info', 'model-merge', 'Secondary model deduplication completed', {
+    secondaryModel: extraName,
+    inspectedMeshes: extraSignificantMeshes,
+    removedMeshes: duplicateMeshCount,
+    removedExactDuplicateMeshes,
+    removedDuplicateBodyMeshes,
+    removedMeshNames,
+    preservedMeshes: Math.max(0, extraSignificantMeshes - duplicateMeshCount),
+  });
+
   // Keep every non-duplicate mesh from extraRoot! Only discard extraRoot if 100% of its significant meshes are duplicates.
   if (extraSignificantMeshes >= 1 && duplicateMeshCount >= extraSignificantMeshes) {
+    logDiagnostic('info', 'model-merge', 'Secondary model discarded because all significant meshes were duplicates', {
+      secondaryModel: extraName,
+      duplicateMeshCount,
+    });
     disposeUnusedObject3D(extraRoot);
     return;
   }
@@ -3685,6 +3745,15 @@ export async function loadAvatarFromRecord(
 
   const auxKeys = Object.keys(record.auxFiles || {});
   const maxTexDim = auxKeys.length > 16 ? 512 : 1024;
+  logDiagnostic('info', 'model-load', 'Loading stored avatar record', {
+    modelId: record.id,
+    modelName: record.name,
+    format: record.format,
+    sourcePackage: record.sourcePackage,
+    primaryAssetName: record.primaryAssetName,
+    extraModelCount: record.extraModels?.length ?? 0,
+    auxiliaryFileCount: auxKeys.length,
+  });
 
   // Lazily create blob URLs ONLY when a model loader actually requests a native raster texture!
   const getOrCreateAuxBlobUrl = (key: string): string | null => {
@@ -3783,7 +3852,12 @@ export async function loadAvatarFromRecord(
             score: subScore,
           });
         }
-      } catch {
+      } catch (error) {
+        logDiagnostic('warning', 'model-load', 'Could not parse a secondary model asset', {
+          modelId: record.id,
+          secondaryModel: sub.name,
+          error,
+        });
         // Skip non-mesh helper FBXs
       }
     }
@@ -3794,6 +3868,11 @@ export async function loadAvatarFromRecord(
     // Always make the fullest humanoid body skeleton the primary root so Head/Hair/Outfit attach onto Body!
     orderedParts.sort((a, b) => b.score - a.score);
     const primPart = orderedParts[0];
+    logDiagnostic('info', 'model-load', 'Merged model parts scored and primary selected', {
+      modelId: record.id,
+      selectedPrimary: { name: primPart.name, score: primPart.score, format: primPart.format },
+      secondaryParts: orderedParts.slice(1).map((part) => ({ name: part.name, score: part.score, format: part.format })),
+    });
     innerRoot = primPart.root;
     vrm = primPart.vrm;
     primaryFormat = primPart.format;
@@ -3860,6 +3939,12 @@ export async function loadAvatarFromRecord(
       preApplyPrefabVisibility(part.root);
       onProgress?.(`Joining ${part.name}...`, 38);
       await maybeYield();
+      logDiagnostic('info', 'model-merge', 'Attaching secondary model to primary avatar', {
+        modelId: record.id,
+        primaryModel: primPart.name,
+        secondaryModel: part.name,
+        secondaryScore: part.score,
+      });
       attachExtraModelToPrimary(
         innerRoot,
         part.root,
