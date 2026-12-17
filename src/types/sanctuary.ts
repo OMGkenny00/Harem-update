@@ -13,13 +13,13 @@ export type CharacterPhysicsMode =
 
 export type ImportedModelFormat = 'vrm' | 'glb' | 'fbx';
 
-export type UnityPackageModelRole = 'body-candidate' | 'attachment';
+export type UnityPackageModelRole = 'body-candidate' | 'attachment' | 'optional';
 
 export interface ExtraSubModel {
   name: string;
   format: ImportedModelFormat;
   data: ArrayBuffer;
-  /** Whether this package asset competes for the primary body or is an add-on. */
+  /** Whether this asset competes for the primary body, is an add-on, or is available only for explicit single-asset inspection. */
   role?: UnityPackageModelRole;
 }
 
