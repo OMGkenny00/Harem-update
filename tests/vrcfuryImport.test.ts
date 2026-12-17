@@ -100,6 +100,95 @@ const unityYaml = [
   '        mode: 0',
   '        desktopActive: 1',
   '        androidActive: 0',
+  ...componentHeader(1005, 6, 50),
+  '    - rid: 50',
+  '      type: {class: Toggle, ns: VF.Model.Feature, asm: VRCFury}',
+  '      data:',
+  '        name: Test/Turn On Already Active',
+  '        state:',
+  '          actions:',
+  '          - rid: 51',
+  '          - rid: 52',
+  '        slider: 0',
+  '        defaultOn: 0',
+  '    - rid: 51',
+  '      type: {class: ObjectToggleAction, ns: VF.Model.StateAction, asm: VRCFury}',
+  '      data:',
+  '        obj: {fileID: 202, guid: 11111111111111111111111111111111, type: 3}',
+  '        mode: 0',
+  '    - rid: 52',
+  '      type: {class: MaterialSwapAction, ns: VF.Model.StateAction, asm: VRCFury}',
+  '      data:',
+  '        material: {fileID: 0}',
+  ...componentHeader(1006, 7, 60),
+  '    - rid: 60',
+  '      type: {class: Toggle, ns: VF.Model.Feature, asm: VRCFury}',
+  '      data:',
+  '        name: Test/Turn Off Initially Inactive',
+  '        state:',
+  '          actions:',
+  '          - rid: 61',
+  '        slider: 0',
+  '        defaultOn: 0',
+  '    - rid: 61',
+  '      type: {class: ObjectToggleAction, ns: VF.Model.StateAction, asm: VRCFury}',
+  '      data:',
+  '        obj: {fileID: 203, guid: 11111111111111111111111111111111, type: 3}',
+  '        mode: 1',
+  ...componentHeader(1007, 8, 70),
+  '    - rid: 70',
+  '      type: {class: Toggle, ns: VF.Model.Feature, asm: VRCFury}',
+  '      data:',
+  '        name: Test/Legacy Toggle',
+  '        state:',
+  '          actions:',
+  '          - rid: 71',
+  '        slider: 0',
+  '    - rid: 71',
+  '      type: {class: ObjectToggleAction, ns: VF.Model.StateAction, asm: VRCFury}',
+  '      data:',
+  '        obj: {fileID: 204, guid: 11111111111111111111111111111111, type: 3}',
+  '        mode: 2',
+  ...componentHeader(1008, 9, 80),
+  '    - rid: 80',
+  '      type: {class: Toggle, ns: VF.Model.Feature, asm: VRCFury}',
+  '      data:',
+  '        name: Test/Local State',
+  '        separateLocal: 1',
+  '        state:',
+  '          actions:',
+  '          - rid: 82',
+  '        localState:',
+  '          actions:',
+  '          - rid: 83',
+  '        slider: 0',
+  '    - rid: 82',
+  '      type: {class: ObjectToggleAction, ns: VF.Model.StateAction, asm: VRCFury}',
+  '      data:',
+  '        obj: {fileID: 205, guid: 11111111111111111111111111111111, type: 3}',
+  '        mode: 0',
+  '    - rid: 83',
+  '      type: {class: ObjectToggleAction, ns: VF.Model.StateAction, asm: VRCFury}',
+  '      data:',
+  '        obj: {fileID: 206, guid: 11111111111111111111111111111111, type: 3}',
+  '        mode: 0',
+  ...componentHeader(1009, 10, 90),
+  '    - rid: 90',
+  '      type: {class: Toggle, ns: VF.Model.Feature, asm: VRCFury}',
+  '      data:',
+  '        name: Test/Empty Local State',
+  '        separateLocal: 1',
+  '        state:',
+  '          actions:',
+  '          - rid: 91',
+  '        localState:',
+  '          actions: []',
+  '        slider: 0',
+  '    - rid: 91',
+  '      type: {class: ObjectToggleAction, ns: VF.Model.StateAction, asm: VRCFury}',
+  '      data:',
+  '        obj: {fileID: 207, guid: 11111111111111111111111111111111, type: 3}',
+  '        mode: 0',
 ].join('\n');
 
 const parsed = parseVrcFuryToggleComponents(unityYaml, {
@@ -107,6 +196,12 @@ const parsed = parseVrcFuryToggleComponents(unityYaml, {
   resolveObjectRef: (fileId) => {
     if (fileId === '200') return 'CoatMesh';
     if (fileId === '201') return 'DesktopMesh';
+    if (fileId === '202') return 'TurnOnAlreadyActive';
+    if (fileId === '203') return 'TurnOffInitiallyInactive';
+    if (fileId === '204') return 'LegacyToggle';
+    if (fileId === '205') return 'RemoteStateMesh';
+    if (fileId === '206') return 'LocalStateMesh';
+    if (fileId === '207') return 'RemoteOnlyEmptyLocalMesh';
     if (fileId === '300') return 'FaceRenderer';
     return undefined;
   },
@@ -114,7 +209,8 @@ const parsed = parseVrcFuryToggleComponents(unityYaml, {
     guid === ANIMATION_GUID
       ? [{ type: 'mesh', targetName: 'AnimatedMesh', onValue: 1, offValue: 0 }]
       : [],
-  isInitiallyActive: (targetName) => targetName === 'CoatMesh',
+  isInitiallyActive: (targetName) =>
+    targetName === 'CoatMesh' || targetName === 'TurnOnAlreadyActive' || targetName === 'LegacyToggle',
   classifyCategory: () => 'outfits',
   isUnsupportedMenuPath: (value) => /gogoloco|go[\s_-]*go[\s_-]*loco/i.test(value),
 });
@@ -133,6 +229,49 @@ const objectTarget = coat.targets.find(
 assert.ok(objectTarget, 'object target is resolved');
 assert.equal(objectTarget.onValue, 0, 'TurnOff disables an initially active object');
 assert.equal(objectTarget.offValue, 1, 'turning the toggle off restores original active state');
+
+// VRCFury's enabled/off clips are complementary even when the authored
+// GameObject state already matches the enabled TurnOn/TurnOff action.
+const turnOnExisting = parsed.controls.find((control) => control.label === 'Turn On Already Active');
+assert.ok(turnOnExisting, 'TurnOn action is retained even when its object starts active');
+const turnOnTarget = turnOnExisting.targets.find((target) => target.targetName === 'TurnOnAlreadyActive');
+assert.ok(turnOnTarget);
+assert.equal(turnOnTarget.onValue, 1);
+assert.equal(turnOnTarget.offValue, 0);
+assert.deepEqual(turnOnExisting.unsupportedActions, [
+  'MaterialSwapAction: action type is not supported by the browser runtime',
+], 'partially supported controls expose unsupported action types');
+
+const turnOffInactive = parsed.controls.find((control) => control.label === 'Turn Off Initially Inactive');
+assert.ok(turnOffInactive, 'TurnOff action is retained even when its object starts inactive');
+const turnOffTarget = turnOffInactive.targets.find((target) => target.targetName === 'TurnOffInitiallyInactive');
+assert.ok(turnOffTarget);
+assert.equal(turnOffTarget.onValue, 0);
+assert.equal(turnOffTarget.offValue, 1);
+
+const legacyToggle = parsed.controls.find((control) => control.label === 'Legacy Toggle');
+assert.ok(legacyToggle);
+const legacyTarget = legacyToggle.targets.find((target) => target.targetName === 'LegacyToggle');
+assert.ok(legacyTarget);
+assert.equal(legacyTarget.onValue, 0, 'legacy Toggle flips an initially active object off');
+assert.equal(legacyTarget.offValue, 1, 'legacy Toggle restores the initial active state');
+
+const localStateControl = parsed.controls.find((control) => control.label === 'Local State');
+assert.ok(localStateControl, 'Separate Local State control is imported');
+assert.ok(
+  localStateControl.targets.some((target) => target.targetName === 'LocalStateMesh'),
+  'local action set is used for the local avatar'
+);
+assert.equal(
+  localStateControl.targets.some((target) => target.targetName === 'RemoteStateMesh'),
+  false,
+  'remote action set is not applied to the local avatar'
+);
+assert.equal(
+  parsed.controls.some((control) => control.label === 'Empty Local State'),
+  false,
+  'an intentionally empty local action set does not fall back to remote actions'
+);
 
 const blendshapeTarget = coat.targets.find((target) => target.type === 'blendshape');
 assert.ok(blendshapeTarget, 'blendshape action is resolved');
@@ -157,6 +296,9 @@ assert.deepEqual(
 assert.equal(parsed.controls.some((control) => control.label === 'GoGo Loco'), false);
 assert.equal(parsed.controls.some((control) => control.label === 'Move'), false);
 assert.equal(parsed.ignoredControls, 2, 'ignored VRChat-only toggle and Full Controller menu are counted');
+assert.equal(parsed.scriptComponentsFound, 10, 'all enabled VRCFury components are discovered');
+assert.equal(parsed.managedReferenceComponentsFound, 10, 'all VRCFury serialized reference graphs are found');
+assert.equal(parsed.toggleFeaturesFound, 9, 'all serialized toggle feature nodes are counted');
 
 // Verify the same exclusive-group helper used by the runtime.
 const makeToggle = (

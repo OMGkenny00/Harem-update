@@ -93,6 +93,39 @@ const VRCHAT_FOLDERS: {
   { id: 'body', label: 'Body & ShapeKeys', accent: '#8b5cf6', allowAllOn: false },
 ];
 
+function describeToggleTargets(item: ModelToggleItem): string {
+  const targets = item.vrcTargets ?? [];
+  if (targets.length === 0) {
+    if (item.exclusiveOffState) {
+      return `Fallback choice · ${(item.exclusiveTags ?? []).join(', ') || 'exclusive group'}`;
+    }
+    return `Target: ${item.targetName || 'unresolved object'}`;
+  }
+
+  const meshNames = Array.from(new Set(
+    targets.filter((target) => target.type === 'mesh').map((target) => target.targetName)
+  ));
+  const shapeNames = Array.from(new Set(
+    targets.filter((target) => target.type === 'blendshape').map((target) =>
+      target.rendererName ? `${target.targetName} · ${target.rendererName}` : target.targetName
+    )
+  ));
+  const descriptions: string[] = [];
+  if (meshNames.length > 0) {
+    descriptions.push(`Objects: ${meshNames.slice(0, 2).join(', ')}${meshNames.length > 2 ? ` +${meshNames.length - 2}` : ''}`);
+  }
+  if (shapeNames.length > 0) {
+    descriptions.push(`Shapes: ${shapeNames.slice(0, 2).join(', ')}${shapeNames.length > 2 ? ` +${shapeNames.length - 2}` : ''}`);
+  }
+  if (item.unsupportedActions?.length) {
+    const unsupportedTypes = Array.from(new Set(
+      item.unsupportedActions.map((entry) => entry.split(':', 1)[0].trim())
+    ));
+    descriptions.push(`Unsupported: ${unsupportedTypes.join(', ')}`);
+  }
+  return descriptions.join(' · ') || `Target: ${item.targetName}`;
+}
+
 export function createVrLeftHandMenu(
   callbacks: VrPanelCallbacks
 ): VrLeftHandMenu {
@@ -140,7 +173,8 @@ export function createVrLeftHandMenu(
     action: () => void,
     fontSize = 20,
     toggleDot?: boolean,
-    badgeText?: string
+    badgeText?: string,
+    subtitle?: string
   ) => {
     ctx.fillStyle = active ? accent : 'rgba(30, 41, 59, 0.92)';
     ctx.strokeStyle = active ? '#ffffff' : 'rgba(255,255,255,0.18)';
@@ -163,7 +197,7 @@ export function createVrLeftHandMenu(
       ctx.font = '600 15px "JetBrains Mono", monospace';
       badgeW = Math.max(54, ctx.measureText(badgeText).width + 18);
       const bx = x + w - badgeW - 12;
-      const by = y + (h - 28) / 2;
+      const by = subtitle ? y + 8 : y + (h - 28) / 2;
       ctx.fillStyle = 'rgba(15, 23, 42, 0.55)';
       ctx.beginPath();
       ctx.roundRect(bx, by, badgeW, 28, 7);
@@ -184,11 +218,20 @@ export function createVrLeftHandMenu(
     while (ctx.measureText(text).width > w - pad - 12 && text.length > 4) {
       text = text.slice(0, -2) + '…';
     }
-    ctx.fillText(
-      text,
-      toggleDot !== undefined ? x + 44 : x + w / 2 - (badgeW > 0 ? badgeW * 0.25 : 0),
-      y + h / 2
-    );
+    const textX = toggleDot !== undefined ? x + 44 : x + w / 2 - (badgeW > 0 ? badgeW * 0.25 : 0);
+    ctx.fillText(text, textX, y + h / 2 - (subtitle ? 10 : 0));
+
+    if (subtitle) {
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.82)';
+      ctx.font = '500 13px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = 'left';
+      let detail = subtitle;
+      const detailMaxWidth = w - (toggleDot !== undefined ? 54 : 26) - (badgeW > 0 ? badgeW + 20 : 10);
+      while (ctx.measureText(detail).width > detailMaxWidth && detail.length > 8) {
+        detail = detail.slice(0, -2) + '…';
+      }
+      ctx.fillText(detail, textX, y + h / 2 + 17);
+    }
 
     hitRegions.push({
       id,
@@ -849,9 +892,12 @@ export function createVrLeftHandMenu(
                 item.active,
                 folderMeta.accent,
                 () => callbacks.onToggleItem(selected.instanceId, item.id),
-                19,
+                18,
                 item.active,
-                item.kind === 'vrc' ? 'VRC' : 'Mesh'
+                item.kind === 'vrc'
+                  ? `${item.source === 'vrcfury' ? 'FURY' : item.source === 'modular-avatar' ? 'MA' : 'VRC'}${item.unsupportedActions?.length ? ' · PARTIAL' : ''}`
+                  : 'Mesh',
+                describeToggleTargets(item)
               );
             }
           });

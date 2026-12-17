@@ -49,6 +49,8 @@ export interface VrcExtractedControl {
   source?: 'vrchat-menu' | 'modular-avatar' | 'vrcfury';
   exclusiveTags?: string[];
   exclusiveOffState?: boolean;
+  /** Actions retained in the menu but not implemented by the browser runtime. */
+  unsupportedActions?: string[];
 }
 
 export interface UnityJointConstraintSpec {
@@ -168,6 +170,8 @@ export interface ModelToggleItem {
   value: number;
   supportsSlider: boolean;
   vrcTargets?: VrcActionTarget[];
+  /** Originating avatar control system, preserved for diagnostics and UI labelling. */
+  source?: 'vrchat-menu' | 'modular-avatar' | 'vrcfury';
   /** Imported VRChat/VRCFury/Modular Avatar menu folder path, when available. */
   folderHint?: string;
   /** Authored default value, used when resetting an avatar's imported controls. */
@@ -176,6 +180,8 @@ export interface ModelToggleItem {
   exclusiveTags?: string[];
   /** Special choice that turns the other members of an exclusive group off. */
   exclusiveOffState?: boolean;
+  /** Non-fatal import limitations for a partially implemented source control. */
+  unsupportedActions?: string[];
 }
 
 export interface SpawnedCharacterInfo {

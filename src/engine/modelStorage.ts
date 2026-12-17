@@ -3,6 +3,7 @@ import { ungzip } from 'pako';
 import * as THREE from 'three';
 import { logDiagnostic } from './diagnostics';
 import { normalizeExclusiveToggleGroups, parseVrcFuryToggleComponents } from './vrcfuryImport';
+import { filterModelsByPrefabDependencies } from './unityPackageAssetSelection';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { TGALoader } from 'three/addons/loaders/TGALoader.js';
@@ -638,6 +639,16 @@ interface PrefabSummary {
   modularControls: VrcExtractedControl[];
   vrcFuryControls: VrcExtractedControl[];
   vrcMenuRoots: Array<{ guid: string; prefix: string }>;
+  vrcFuryScan: {
+    yamlAssetsScanned: number;
+    scriptComponentsFound: number;
+    managedReferenceComponentsFound: number;
+    toggleFeaturesFound: number;
+    controlsResolved: number;
+    unsupportedControls: number;
+    ignoredControls: number;
+    menuRootsFound: number;
+  };
   unityConstraints?: UnityPackageConstraints;
 }
 
@@ -715,6 +726,16 @@ function parseUnityPrefabs(
   const modularControls: VrcExtractedControl[] = [];
   const vrcFuryControls: VrcExtractedControl[] = [];
   const vrcMenuRoots: Array<{ guid: string; prefix: string }> = [];
+  const vrcFuryScan = {
+    yamlAssetsScanned: 0,
+    scriptComponentsFound: 0,
+    managedReferenceComponentsFound: 0,
+    toggleFeaturesFound: 0,
+    controlsResolved: 0,
+    unsupportedControls: 0,
+    ignoredControls: 0,
+    menuRootsFound: 0,
+  };
   const jointSpecs: UnityJointConstraintSpec[] = [];
   const physBoneSpecByRoot = new Map<string, UnityPhysBoneConstraintSpec>();
   const transformSpecs: UnityTransformConstraintSpec[] = [];
@@ -1357,6 +1378,7 @@ function parseUnityPrefabs(
       // VRCFury stores each feature in a SerializeReference graph. Read Toggle actions
       // and Full Controller menu assets directly from that graph.
       const componentBlocks = text.split(/^--- !u!114 &/m);
+      vrcFuryScan.yamlAssetsScanned++;
       const vrcFuryResult = parseVrcFuryToggleComponents(text, {
         assetGuid: item.guid,
         resolveObjectRef: resolveObjRef,
@@ -1379,19 +1401,18 @@ function parseUnityPrefabs(
             (isInWinningSubtree(componentTransform) && isTrEffectiveActive(componentTransform));
         },
       });
+      vrcFuryScan.scriptComponentsFound += vrcFuryResult.scriptComponentsFound;
+      vrcFuryScan.managedReferenceComponentsFound += vrcFuryResult.managedReferenceComponentsFound;
+      vrcFuryScan.toggleFeaturesFound += vrcFuryResult.toggleFeaturesFound;
+      vrcFuryScan.controlsResolved += vrcFuryResult.controls.length;
+      vrcFuryScan.unsupportedControls += vrcFuryResult.unsupportedControls;
+      vrcFuryScan.ignoredControls += vrcFuryResult.ignoredControls;
+      vrcFuryScan.menuRootsFound += vrcFuryResult.menuRoots.length;
       if (vrcFuryResult.controls.length > 0) {
         vrcFuryControls.push(...vrcFuryResult.controls);
       }
       if (vrcFuryResult.menuRoots.length > 0) {
         vrcMenuRoots.push(...vrcFuryResult.menuRoots);
-      }
-      if (vrcFuryResult.componentsScanned > 0) {
-        logDiagnostic('info', 'vrcfury', 'VRCFury toggle features extracted', {
-          componentCount: vrcFuryResult.componentsScanned,
-          toggleCount: vrcFuryResult.controls.length,
-          unsupportedControls: vrcFuryResult.unsupportedControls,
-          ignoredControls: vrcFuryResult.ignoredControls,
-        });
       }
 
       // Extract Modular Avatar ObjectToggle / MenuItem definitions if present on prefabs.
@@ -1461,6 +1482,7 @@ function parseUnityPrefabs(
     modularControls,
     vrcFuryControls,
     vrcMenuRoots,
+    vrcFuryScan,
     unityConstraints,
   };
 }
@@ -1950,6 +1972,40 @@ async function extractMergedUnityPackage(
     animByGuid,
     packageFilename
   );
+  const unsupportedVrcActionTypeCounts = new Map<string, number>();
+  for (const control of prefabInfo.vrcFuryControls) {
+    for (const detail of control.unsupportedActions ?? []) {
+      const actionType = detail.split(':', 1)[0].trim() || 'Unknown action';
+      unsupportedVrcActionTypeCounts.set(
+        actionType,
+        (unsupportedVrcActionTypeCounts.get(actionType) ?? 0) + 1
+      );
+    }
+  }
+  const hasVrcFuryLimitations =
+    prefabInfo.vrcFuryScan.unsupportedControls > 0 ||
+    unsupportedVrcActionTypeCounts.size > 0;
+  logDiagnostic(
+    prefabInfo.vrcFuryScan.controlsResolved > 0 && !hasVrcFuryLimitations
+      ? 'info'
+      : 'warning',
+    'vrcfury',
+    'VRCFury package scan complete',
+    {
+      packageFilename,
+      avatarDescriptorFound: prefabInfo.hasAvatarDescriptor,
+      scannedYamlAssets: prefabInfo.vrcFuryScan.yamlAssetsScanned,
+      scriptComponentsFound: prefabInfo.vrcFuryScan.scriptComponentsFound,
+      managedReferenceComponentsFound: prefabInfo.vrcFuryScan.managedReferenceComponentsFound,
+      toggleFeaturesFound: prefabInfo.vrcFuryScan.toggleFeaturesFound,
+      controlsResolved: prefabInfo.vrcFuryScan.controlsResolved,
+      unsupportedControls: prefabInfo.vrcFuryScan.unsupportedControls,
+      unsupportedActionTypes: Object.fromEntries(unsupportedVrcActionTypeCounts),
+      ignoredControls: prefabInfo.vrcFuryScan.ignoredControls,
+      menuRootsFound: prefabInfo.vrcFuryScan.menuRootsFound,
+      rootMenuGuidFound: Boolean(prefabInfo.rootMenuGuid),
+    }
+  );
   const paramToActions = parseUnityControllerBindings(controllerTexts, animByGuid);
   const vrcControls = [
     ...parseVrcExpressionsMenus(
@@ -1999,6 +2055,14 @@ async function extractMergedUnityPackage(
   }
   filteredModels = uniqueModels;
 
+  const dependencyFilter = filterModelsByPrefabDependencies(
+    filteredModels,
+    prefabInfo.referencedModelGuids
+  );
+  const unreferencedModelAssetNames = dependencyFilter.excluded.map((model) => model.name);
+  const usedPrefabDependencyGraph = dependencyFilter.usedDependencyGraph;
+  filteredModels = dependencyFilter.included;
+
   const pkgStem = normalizeMatKey(stripExt(packageFilename));
   filteredModels.sort((a, b) => {
     if (a.format === 'vrm' && b.format !== 'vrm') return -1;
@@ -2036,7 +2100,10 @@ async function extractMergedUnityPackage(
   logDiagnostic('info', 'unitypackage', 'UnityPackage model assets selected', {
     packageFilename,
     viableModelCount: filteredModels.length,
-    primary: { name: primary.name, format: primary.format, bytes: primary.bytes.byteLength },
+    selectionPolicy: usedPrefabDependencyGraph ? 'active-prefab-dependency-graph' : 'scored-fallback-no-model-references',
+    referencedModelGuidCount: prefabInfo.referencedModelGuids.size,
+    excludedUnreferencedModelAssets: unreferencedModelAssetNames,
+    primary: { name: primary.name, guid: primary.guid, format: primary.format, bytes: primary.bytes.byteLength },
     secondaryModels: extraModels.map((model) => ({ name: model.name, format: model.format, bytes: model.data.byteLength })),
   });
 
@@ -4128,16 +4195,23 @@ export async function loadAvatarFromRecord(
       }
     }
 
-    const validParts = parsedParts.filter((p) => p.score >= 0);
-    const orderedParts = validParts.length > 0 ? validParts : parsedParts;
-
-    // Always make the fullest humanoid body skeleton the primary root so Head/Hair/Outfit attach onto Body!
-    orderedParts.sort((a, b) => b.score - a.score);
+    // The package manifest already chose the primary asset from the active
+    // prefab dependency graph. Never replace it here based on mesh-name scores:
+    // accessory FBXs can contain more canonical bone names than the actual body.
+    // Scores are still retained for diagnostics and for filtering secondary parts.
+    const primaryPart = parsedParts[0];
+    const secondaryParts = parsedParts.slice(1).filter((part) => part.score >= 0);
+    const orderedParts = primaryPart ? [primaryPart, ...secondaryParts] : parsedParts;
     const primPart = orderedParts[0];
-    logDiagnostic('info', 'model-load', 'Merged model parts scored and primary selected', {
+    if (!primPart) {
+      throw new Error('UnityPackage import did not produce a parseable primary avatar asset.');
+    }
+    logDiagnostic('info', 'model-load', 'UnityPackage primary avatar preserved from package manifest', {
       modelId: record.id,
       selectedPrimary: { name: primPart.name, score: primPart.score, format: primPart.format },
+      primaryWasPreserved: true,
       secondaryParts: orderedParts.slice(1).map((part) => ({ name: part.name, score: part.score, format: part.format })),
+      selectionPolicy: 'prefab-dependency-order',
     });
     innerRoot = primPart.root;
     vrm = primPart.vrm;
@@ -4963,6 +5037,7 @@ export async function loadAvatarFromRecord(
       id: ctrl.id,
       kind: 'vrc',
       category: ctrl.category,
+      source: ctrl.source,
       label: ctrl.label,
       targetName: firstT?.targetName ?? ctrl.label,
       active: initVal > 0.02,
@@ -4973,6 +5048,7 @@ export async function loadAvatarFromRecord(
       defaultValue: ctrl.defaultValue,
       exclusiveTags: ctrl.exclusiveTags,
       exclusiveOffState: ctrl.exclusiveOffState,
+      unsupportedActions: ctrl.unsupportedActions,
     });
   }
 
@@ -5070,6 +5146,74 @@ export async function loadAvatarFromRecord(
 
   const defaultToggleValues = toggles.map((t) => t.value);
   applySavedTogglePreset(record.id, toggles, meshesById, blendshapesById, vrm);
+
+  // Emit a compact structural audit after the avatar has been assembled and
+  // its source toggle defaults/presets have been applied. This is intended to
+  // make Quest-side import failures diagnosable without inspecting the scene.
+  let meshCount = 0;
+  let skinnedMeshCount = 0;
+  let skinnedMeshesWithoutSkeleton = 0;
+  let boneCount = 0;
+  let materialSlotCount = 0;
+  const seenBones = new Set<THREE.Bone>();
+  innerRoot.traverse((obj) => {
+    if (obj instanceof THREE.Bone) {
+      seenBones.add(obj);
+    }
+    if (!(obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh)) return;
+    meshCount++;
+    if (obj instanceof THREE.SkinnedMesh) {
+      skinnedMeshCount++;
+      if (!obj.skeleton || obj.skeleton.bones.length === 0) {
+        skinnedMeshesWithoutSkeleton++;
+      }
+    }
+    const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
+    materialSlotCount += materials.filter(Boolean).length;
+  });
+  boneCount = seenBones.size;
+  sceneRoot.updateMatrixWorld(true);
+  const finalVisibleBox = computeCharacterMeshBox(innerRoot, true);
+  const finalVisibleHeight = finalVisibleBox.isEmpty()
+    ? 0
+    : finalVisibleBox.getSize(new THREE.Vector3()).y;
+  const partialVrcToggleCount = toggles.filter(
+    (item) => (item.unsupportedActions?.length ?? 0) > 0
+  ).length;
+  const unresolvedMenuControlCount = (record.vrcControls ?? []).filter(
+    (control) => !toggles.some((item) => item.id === control.id)
+  ).length;
+  const auditHasWarnings =
+    (record.format === 'fbx' && skinnedMeshCount === 0) ||
+    skinnedMeshesWithoutSkeleton > 0 ||
+    partialVrcToggleCount > 0 ||
+    unresolvedMenuControlCount > 0;
+  logDiagnostic(
+    auditHasWarnings ? 'warning' : 'info',
+    'model-load',
+    'Avatar import structural audit complete',
+    {
+      modelId: record.id,
+      modelName: record.name,
+      sourcePackage: record.sourcePackage,
+      sourceFormat: record.format,
+      primaryFormat,
+      meshCount,
+      skinnedMeshCount,
+      skinnedMeshesWithoutSkeleton,
+      boneCount,
+      materialSlotCount,
+      decodedTextureCount: allTextures.size,
+      auxiliaryFileCount: auxKeys.length,
+      visibleCharacterHeight: Number.isFinite(finalVisibleHeight)
+        ? Number(finalVisibleHeight.toFixed(3))
+        : null,
+      toggleCount: toggles.length,
+      vrcFuryToggleCount: toggles.filter((item) => item.source === 'vrcfury').length,
+      partialVrcToggleCount,
+      unresolvedMenuControlCount,
+    }
+  );
 
   return {
     sceneRoot,

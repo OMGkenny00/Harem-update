@@ -18,6 +18,12 @@ export interface VrcFuryParserOptions {
 export interface VrcFuryParseResult {
   controls: VrcExtractedControl[];
   menuRoots: Array<{ guid: string; prefix: string }>;
+  /** Number of enabled VRCFury MonoBehaviours found in the scanned Unity YAML. */
+  scriptComponentsFound: number;
+  /** Number of those components containing a parsed SerializeReference graph. */
+  managedReferenceComponentsFound: number;
+  /** Number of Toggle feature nodes, including features later skipped as unsupported. */
+  toggleFeaturesFound: number;
   componentsScanned: number;
   unsupportedControls: number;
   ignoredControls: number;
@@ -226,6 +232,9 @@ export function parseVrcFuryToggleComponents(
 ): VrcFuryParseResult {
   const controls: VrcExtractedControl[] = [];
   const menuRoots: Array<{ guid: string; prefix: string }> = [];
+  let scriptComponentsFound = 0;
+  let managedReferenceComponentsFound = 0;
+  let toggleFeaturesFound = 0;
   let componentsScanned = 0;
   let unsupportedControls = 0;
   let ignoredControls = 0;
@@ -238,11 +247,17 @@ export function parseVrcFuryToggleComponents(
     const scriptGuid = componentText.match(
       /m_Script:\s*\{[^}]*guid:\s*([a-fA-F0-9]{32})/i
     )?.[1]?.toLowerCase();
-    if (scriptGuid !== 'd9e94e501a2d4c95bff3d5601013d923') continue;
+    const hasVrcFuryManagedTypes =
+      /\bns:\s*VF\.Model\.Feature\b/.test(componentText) ||
+      /\bns:\s*VF\.Model\.StateAction\b/.test(componentText) ||
+      /m_EditorClassIdentifier:\s*[^\r\n]*VRCFury/i.test(componentText);
+    if (scriptGuid !== 'd9e94e501a2d4c95bff3d5601013d923' && !hasVrcFuryManagedTypes) continue;
+    scriptComponentsFound++;
     const componentId = componentText.match(/^\s*(\d+)/)?.[1] ?? String(i);
 
     const references = parseManagedReferences(componentText);
     if (references.size === 0) continue;
+    managedReferenceComponentsFound++;
 
     const rootRids = parseComponentToggleRefs(componentText);
     const candidates = rootRids.length > 0
@@ -260,6 +275,7 @@ export function parseVrcFuryToggleComponents(
     const toggleEntries = candidates.filter((entry) =>
       entry.className === 'Toggle' && entry.namespace === 'VF.Model.Feature'
     );
+    toggleFeaturesFound += toggleEntries.length;
     if (toggleEntries.length === 0) continue;
 
     componentsScanned++;
@@ -288,19 +304,28 @@ export function parseVrcFuryToggleComponents(
 
       const slider = readBoolean(data, 'slider');
       const separateLocal = readBoolean(data, 'separateLocal');
-      const localStateSection = separateLocal ? extractYamlSection(data, 'localState') : '';
-      const localStateHasActions = /(?:^|\n)\s*actions:\s*(?:\r?\n|$)/.test(localStateSection);
-      const stateSection = localStateHasActions
-        ? localStateSection
+      // This runtime controls the local avatar. When Separate Local State is
+      // enabled, use that state exactly—even when it intentionally has no
+      // actions. Falling back to remote actions would execute the wrong setup.
+      const stateSection = separateLocal
+        ? extractYamlSection(data, 'localState')
         : extractYamlSection(data, 'state');
       const stateRefs = readReferenceIds(extractYamlSection(stateSection, 'actions'));
       const targetMap = new Map<string, VrcActionTarget>();
       let unsupportedActionCount = 0;
+      const unsupportedActions: string[] = [];
+      const markUnsupportedAction = (actionName: string, reason: string) => {
+        unsupportedActionCount++;
+        unsupportedActions.push(`${actionName}: ${reason}`);
+      };
 
       for (const actionRid of stateRefs) {
         const actionEntry = references.get(actionRid);
         if (!actionEntry || actionEntry.namespace !== 'VF.Model.StateAction') {
-          unsupportedActionCount++;
+          markUnsupportedAction(
+            actionEntry?.className ?? `StateAction ${actionRid}`,
+            actionEntry ? `unsupported namespace ${actionEntry.namespace || '(missing)'}` : 'referenced managed action was not found'
+          );
           continue;
         }
 
@@ -316,38 +341,50 @@ export function parseVrcFuryToggleComponents(
         if (actionEntry.className === 'ObjectToggleAction') {
           const objectRef = readObjectReference(actionData, 'obj');
           if (!objectRef) {
-            unsupportedActionCount++;
+            markUnsupportedAction('ObjectToggleAction', 'object reference is missing');
             continue;
           }
           const targetName = options.resolveObjectRef(objectRef.fileId, objectRef.guid);
           if (!targetName) {
-            unsupportedActionCount++;
+            markUnsupportedAction('ObjectToggleAction', 'target object could not be resolved');
             continue;
           }
 
+          // Match VRCFury's ObjectToggleActionBuilder exactly. Build() creates
+          // the enabled state and BuildOff() creates its inverse; the authored
+          // GameObject active state only affects the deprecated Toggle mode.
           const mode = readNumber(actionData, 'mode', 0);
           const initiallyActive = options.isInitiallyActive(targetName);
-          const offValue = initiallyActive ? 1 : 0;
-          const onValue =
-            mode === 1 ? 0 :
-            mode === 2 ? (initiallyActive ? 0 : 1) :
-            1;
-
-          // A TurnOn action on an already-active object (or TurnOff on an
-          // already-inactive object) does not change the avatar and should not
-          // create a dead menu control.
-          if (onValue !== offValue) {
-            targetMap.set('mesh:' + targetName, {
-              type: 'mesh',
-              targetName,
-              onValue,
-              offValue,
-            });
+          let onValue: number;
+          let offValue: number;
+          switch (mode) {
+            case 0: // TurnOn
+              onValue = 1;
+              offValue = 0;
+              break;
+            case 1: // TurnOff
+              onValue = 0;
+              offValue = 1;
+              break;
+            case 2: // Deprecated Toggle: flip the authored activeSelf value
+              onValue = initiallyActive ? 0 : 1;
+              offValue = initiallyActive ? 1 : 0;
+              break;
+            default:
+              markUnsupportedAction('ObjectToggleAction', `unknown mode ${mode}`);
+              continue;
           }
+
+          targetMap.set('mesh:' + targetName, {
+            type: 'mesh',
+            targetName,
+            onValue,
+            offValue,
+          });
         } else if (actionEntry.className === 'BlendShapeAction') {
           const blendShape = readScalar(actionData, 'blendShape');
           if (!blendShape) {
-            unsupportedActionCount++;
+            markUnsupportedAction('BlendShapeAction', 'blendshape name is missing');
             continue;
           }
           const weight = normalizeWeight(readNumber(actionData, 'blendShapeValue', 100));
@@ -359,7 +396,7 @@ export function parseVrcFuryToggleComponents(
               ? options.resolveObjectRef(rendererRef.fileId, rendererRef.guid)
               : undefined;
             if (!rendererName) {
-              unsupportedActionCount++;
+              markUnsupportedAction('BlendShapeAction', 'renderer-specific target could not be resolved');
               continue;
             }
           }
@@ -386,7 +423,7 @@ export function parseVrcFuryToggleComponents(
             clipGuidMatch?.[1]?.toLowerCase();
           const animationTargets = guid ? options.resolveAnimationTargets(guid) : [];
           if (animationTargets.length === 0) {
-            unsupportedActionCount++;
+            markUnsupportedAction('AnimationClipAction', 'clip reference or animated targets could not be resolved');
             continue;
           }
           for (const target of animationTargets) {
@@ -394,7 +431,7 @@ export function parseVrcFuryToggleComponents(
             targetMap.set(key, target);
           }
         } else {
-          unsupportedActionCount++;
+          markUnsupportedAction(actionEntry.className || 'Unknown action', 'action type is not supported by the browser runtime');
         }
       }
 
@@ -439,6 +476,7 @@ export function parseVrcFuryToggleComponents(
         source: 'vrcfury',
         exclusiveTags,
         exclusiveOffState,
+        unsupportedActions: unsupportedActions.length > 0 ? unsupportedActions : undefined,
       });
 
       if (unsupportedActionCount > 0) unsupportedControls++;
@@ -448,6 +486,9 @@ export function parseVrcFuryToggleComponents(
   return {
     controls,
     menuRoots,
+    scriptComponentsFound,
+    managedReferenceComponentsFound,
+    toggleFeaturesFound,
     componentsScanned,
     unsupportedControls,
     ignoredControls,
