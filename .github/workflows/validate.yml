@@ -38,5 +38,8 @@ jobs:
       - name: UnityPackage import report tests
         run: npm run test:report
 
+      - name: FBX skinning integrity tests
+        run: npm run test:fbx
+
       - name: Production build
         run: npm run build
