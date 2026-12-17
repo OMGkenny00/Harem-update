@@ -224,6 +224,10 @@ export async function mergeStoredModels(
   });
 
   const primary = records[0];
+  logDiagnostic('info', 'model-merge', 'Manual merge selected a primary model', {
+    selectedPrimary: { id: primary.id, name: primary.name, format: primary.format, bytes: primary.data.byteLength },
+    secondaryModels: records.slice(1).map((record) => ({ id: record.id, name: record.name, format: record.format, bytes: record.data.byteLength })),
+  });
   const extras: ExtraSubModel[] = [...(primary.extraModels ?? [])];
   const mergedAux: Record<string, ArrayBuffer> = { ...primary.auxFiles };
   const mergedMats: Record<string, UnityMaterialBinding> = {
@@ -1600,10 +1604,19 @@ async function extractMergedUnityPackage(
   gzBuffer: ArrayBuffer,
   onProgress?: (msg: string, pct?: number) => void
 ): Promise<ImportedModelRecord | null> {
+  logDiagnostic('info', 'unitypackage', 'UnityPackage extraction started', {
+    packageFilename,
+    compressedBytes: gzBuffer.byteLength,
+  });
   const maybeYield = createTimeSlicer(14);
   const tarBytes = ungzip(new Uint8Array(gzBuffer));
   await yieldToMain();
   const entries = await parseTarAsync(tarBytes, onProgress);
+  logDiagnostic('info', 'unitypackage', 'UnityPackage archive expanded', {
+    packageFilename,
+    expandedBytes: tarBytes.byteLength,
+    archiveEntries: entries.length,
+  });
   const decoder = new TextDecoder('utf-8');
 
   const assetsByGuid = new Map<
@@ -1863,7 +1876,7 @@ async function extractMergedUnityPackage(
     return b.bytes.byteLength - a.bytes.byteLength;
   });
 
-  // Always keep ALL non-utility models in the package so multi-model & outfit/hair packages merge completely
+  // Keep all viable submodels here; loadAvatarFromRecord now removes secondary anatomical geometry that duplicates the selected primary.
   const primary = filteredModels[0];
   const extraModels: ExtraSubModel[] = filteredModels
     .slice(1)
@@ -1872,6 +1885,13 @@ async function extractMergedUnityPackage(
       format: m.format,
       data: m.bytes.slice().buffer,
     }));
+
+  logDiagnostic('info', 'unitypackage', 'UnityPackage model assets selected', {
+    packageFilename,
+    viableModelCount: filteredModels.length,
+    primary: { name: primary.name, format: primary.format, bytes: primary.bytes.byteLength },
+    secondaryModels: extraModels.map((model) => ({ name: model.name, format: model.format, bytes: model.data.byteLength })),
+  });
 
   return {
     id: `upkg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
