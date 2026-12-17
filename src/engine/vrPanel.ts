@@ -895,7 +895,7 @@ export function createVrLeftHandMenu(
                 18,
                 item.active,
                 item.kind === 'vrc'
-                  ? (item.unsupportedActions?.length ? 'VRC · PARTIAL' : 'VRC')
+                  ? `${item.source === 'vrcfury' ? 'FURY' : item.source === 'modular-avatar' ? 'MA' : 'VRC'}${item.unsupportedActions?.length ? ' · PARTIAL' : ''}`
                   : 'Mesh',
                 describeToggleTargets(item)
               );
