@@ -3897,7 +3897,48 @@ export async function loadAvatarFromRecord(
   let vrm: VRM | null = null;
   let primaryFormat: ImportedModelFormat = record.format;
 
-  if (record.extraModels && record.extraModels.length > 0) {
+  const packageModelAssets = [
+    {
+      name: record.primaryAssetName ?? record.name,
+      format: record.format,
+      data: record.data,
+    },
+    ...(record.extraModels ?? []),
+  ];
+  const singlePackageAssetName =
+    record.unityPackageSelection?.mode === 'single'
+      ? record.unityPackageSelection.assetName
+      : undefined;
+
+  if (record.extraModels && record.extraModels.length > 0 && singlePackageAssetName) {
+    const selectedAsset =
+      packageModelAssets.find((asset) => asset.name === singlePackageAssetName) ??
+      packageModelAssets[0];
+    if (selectedAsset.name !== singlePackageAssetName) {
+      logDiagnostic('warning', 'model-load', 'Requested UnityPackage asset was not found; falling back to first asset', {
+        modelId: record.id,
+        requestedAssetName: singlePackageAssetName,
+        fallbackAssetName: selectedAsset.name,
+        availableAssets: packageModelAssets.map((asset) => asset.name),
+      });
+    }
+    onProgress?.(`Loading package asset ${selectedAsset.name}...`, 24);
+    const selected = await parseSingleSubModel(
+      selectedAsset.format,
+      selectedAsset.data,
+      manager,
+      true
+    );
+    innerRoot = selected.root;
+    vrm = selected.vrm;
+    primaryFormat = selected.format;
+    logDiagnostic('info', 'model-load', 'Loaded one UnityPackage asset without merging its siblings', {
+      modelId: record.id,
+      packageName: record.name,
+      selectedAssetName: selectedAsset.name,
+      availableAssets: packageModelAssets.map((asset) => asset.name),
+    });
+  } else if (record.extraModels && record.extraModels.length > 0) {
     const parsedParts: {
       name: string;
       root: THREE.Group;
@@ -3907,8 +3948,7 @@ export async function loadAvatarFromRecord(
     }[] = [];
 
     const first = await parseSingleSubModel(record.format, record.data, manager, false);
-    const firstPartName =
-      record.primaryAssetName ?? (record.sourcePackage ? '' : record.name);
+    const firstPartName = record.primaryAssetName ?? record.name;
     const firstScore = scoreHumanoidSkeleton(
       first.root,
       first.vrm,
@@ -3916,7 +3956,7 @@ export async function loadAvatarFromRecord(
       false
     );
     parsedParts.push({
-      name: record.name,
+      name: firstPartName,
       ...first,
       score: firstScore,
     });
