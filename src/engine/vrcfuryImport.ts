@@ -214,6 +214,33 @@ function parseFullControllerMenuRoots(data: string): Array<{ guid: string; prefi
   return roots;
 }
 
+function collectReachableManagedReferences(
+  rootRids: string[],
+  references: Map<string, ManagedReferenceEntry>
+): ManagedReferenceEntry[] {
+  const output: ManagedReferenceEntry[] = [];
+  const visited = new Set<string>();
+  const pending = [...rootRids];
+
+  while (pending.length > 0) {
+    const rid = pending.shift()!;
+    if (visited.has(rid)) continue;
+    visited.add(rid);
+    const entry = references.get(rid);
+    if (!entry) continue;
+    output.push(entry);
+
+    // VRCFury's FullController can be the SerializeReference root while the
+    // actual Toggle features are nested below it. Follow managed-reference
+    // edges instead of assuming the root itself is the feature to import.
+    for (const childRid of readReferenceIds(entry.data)) {
+      if (!visited.has(childRid)) pending.push(childRid);
+    }
+  }
+
+  return output;
+}
+
 function parseComponentToggleRefs(componentText: string): string[] {
   const contentMatch = componentText.match(
     /\bcontent:(?:[ \t]*\{\s*rid:\s*(-?\d+)|\r?\n[ \t]+rid:\s*(-?\d+))/
@@ -261,7 +288,7 @@ export function parseVrcFuryToggleComponents(
 
     const rootRids = parseComponentToggleRefs(componentText);
     const candidates = rootRids.length > 0
-      ? rootRids.map((rid) => references.get(rid)).filter((entry): entry is ManagedReferenceEntry => Boolean(entry))
+      ? collectReachableManagedReferences(rootRids, references)
       : Array.from(references.values()).filter((entry) => entry.namespace === 'VF.Model.Feature');
 
     for (const feature of candidates) {

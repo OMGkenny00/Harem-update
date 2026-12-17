@@ -189,6 +189,26 @@ const unityYaml = [
   '      data:',
   '        obj: {fileID: 207, guid: 11111111111111111111111111111111, type: 3}',
   '        mode: 0',
+  ...componentHeader(1010, 11, 100),
+  '    - rid: 100',
+  '      type: {class: FullController, ns: VF.Model.Feature, asm: VRCFury}',
+  '      data:',
+  '        features:',
+  '        - rid: 101',
+  '    - rid: 101',
+  '      type: {class: Toggle, ns: VF.Model.Feature, asm: VRCFury}',
+  '      data:',
+  '        name: Controller Graph/Imported Outfit',
+  '        state:',
+  '          actions:',
+  '          - rid: 102',
+  '        slider: 0',
+  '        defaultOn: 0',
+  '    - rid: 102',
+  '      type: {class: ObjectToggleAction, ns: VF.Model.StateAction, asm: VRCFury}',
+  '      data:',
+  '        obj: {fileID: 208, guid: 11111111111111111111111111111111, type: 3}',
+  '        mode: 0',
 ].join('\n');
 
 const parsed = parseVrcFuryToggleComponents(unityYaml, {
@@ -202,6 +222,7 @@ const parsed = parseVrcFuryToggleComponents(unityYaml, {
     if (fileId === '205') return 'RemoteStateMesh';
     if (fileId === '206') return 'LocalStateMesh';
     if (fileId === '207') return 'RemoteOnlyEmptyLocalMesh';
+    if (fileId === '208') return 'ControllerGraphOutfit';
     if (fileId === '300') return 'FaceRenderer';
     return undefined;
   },
@@ -214,6 +235,11 @@ const parsed = parseVrcFuryToggleComponents(unityYaml, {
   classifyCategory: () => 'outfits',
   isUnsupportedMenuPath: (value) => /gogoloco|go[\s_-]*go[\s_-]*loco/i.test(value),
 });
+
+const nestedControllerToggle = parsed.controls.find((control) => control.label === 'Imported Outfit');
+assert.ok(nestedControllerToggle, 'Toggle features nested under a FullController root are imported');
+assert.equal(nestedControllerToggle.folderHint, 'Controller Graph');
+assert.ok(nestedControllerToggle.targets.some((target) => target.targetName === 'ControllerGraphOutfit'));
 
 const coat = parsed.controls.find((control) => control.label === 'Coat');
 assert.ok(coat, 'regular VRCFury toggle is imported');
@@ -296,9 +322,9 @@ assert.deepEqual(
 assert.equal(parsed.controls.some((control) => control.label === 'GoGo Loco'), false);
 assert.equal(parsed.controls.some((control) => control.label === 'Move'), false);
 assert.equal(parsed.ignoredControls, 2, 'ignored VRChat-only toggle and Full Controller menu are counted');
-assert.equal(parsed.scriptComponentsFound, 10, 'all enabled VRCFury components are discovered');
-assert.equal(parsed.managedReferenceComponentsFound, 10, 'all VRCFury serialized reference graphs are found');
-assert.equal(parsed.toggleFeaturesFound, 9, 'all serialized toggle feature nodes are counted');
+assert.equal(parsed.scriptComponentsFound, 11, 'all enabled VRCFury components are discovered');
+assert.equal(parsed.managedReferenceComponentsFound, 11, 'all VRCFury serialized reference graphs are found');
+assert.equal(parsed.toggleFeaturesFound, 10, 'nested serialized toggle feature nodes are counted');
 
 // Verify the same exclusive-group helper used by the runtime.
 const makeToggle = (
