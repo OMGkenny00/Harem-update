@@ -100,8 +100,6 @@ function collectEnvironment(): Record<string, unknown> {
         vendor: debug ? gl.getParameter(debug.UNMASKED_VENDOR_WEBGL) : undefined,
         renderer: debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : undefined,
       };
-      const lose = gl.getExtension('WEBGL_lose_context');
-      lose?.loseContext();
     }
   } catch (error) {
     webgl = { supported: false, error: String(error) };
