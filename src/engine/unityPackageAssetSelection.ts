@@ -44,7 +44,7 @@ const NON_IDENTIFYING_NAME_TOKENS = new Set([
 
 function nameTokens(value: string): string[] {
   const leaf = value.replace(/\\/g, '/').split('/').pop() ?? value;
-  const stem = leaf.replace(/\\.[^.]+$/, '');
+  const stem = leaf.replace(/\.[^.]+$/, '');
   return stem
     .toLowerCase()
     .split(/[^a-z0-9]+/)
