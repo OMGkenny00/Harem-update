@@ -10,6 +10,7 @@ import {
 } from './unityPackageAssetSelection';
 import { createUnityPackageImportReport } from './unityPackageImportReport';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import { normalizeFbxSkinning } from './fbxSkinning';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { TGALoader } from 'three/addons/loaders/TGALoader.js';
 import {
@@ -2861,6 +2862,24 @@ async function parseSingleSubModel(
   if (format === 'fbx') {
     const loader = new FBXLoader(manager);
     const fbxGroup = loader.parse(data, '');
+    const skinningAudits = normalizeFbxSkinning(fbxGroup);
+    logDiagnostic(
+      skinningAudits.some((audit) =>
+        audit.invalidWeightCount > 0 ||
+        audit.invalidBoneIndexCount > 0 ||
+        audit.zeroWeightVertexCount > 0
+      ) ? 'warning' : 'info',
+      'model-rig',
+      'FBX skinning integrity normalization',
+      {
+        meshCount: skinningAudits.length,
+        normalizedVertexCount: skinningAudits.reduce((sum, audit) => sum + audit.normalizedVertexCount, 0),
+        invalidWeightCount: skinningAudits.reduce((sum, audit) => sum + audit.invalidWeightCount, 0),
+        invalidBoneIndexCount: skinningAudits.reduce((sum, audit) => sum + audit.invalidBoneIndexCount, 0),
+        zeroWeightVertexCount: skinningAudits.reduce((sum, audit) => sum + audit.zeroWeightVertexCount, 0),
+        meshes: skinningAudits.slice(0, 64),
+      }
+    );
     fbxGroup.updateMatrixWorld(true);
     if (isPrimary) {
       normalizePrimaryFbxScale(fbxGroup);
@@ -5380,6 +5399,8 @@ export async function loadAvatarFromRecord(
   let skinnedMeshesWithoutSkeleton = 0;
   let boneCount = 0;
   let materialSlotCount = 0;
+  let meshAuditTruncatedCount = 0;
+  const meshAudit: Array<Record<string, unknown>> = [];
   const seenBones = new Set<THREE.Bone>();
   innerRoot.traverse((obj) => {
     if (obj instanceof THREE.Bone) {
@@ -5387,7 +5408,8 @@ export async function loadAvatarFromRecord(
     }
     if (!(obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh)) return;
     meshCount++;
-    if (obj instanceof THREE.SkinnedMesh) {
+    const isSkinned = obj instanceof THREE.SkinnedMesh;
+    if (isSkinned) {
       skinnedMeshCount++;
       if (!obj.skeleton || obj.skeleton.bones.length === 0) {
         skinnedMeshesWithoutSkeleton++;
@@ -5395,6 +5417,24 @@ export async function loadAvatarFromRecord(
     }
     const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
     materialSlotCount += materials.filter(Boolean).length;
+    if (meshAudit.length < 64) {
+      const skinAudit = obj.userData.__fbxSkinningAudit as Record<string, unknown> | undefined;
+      meshAudit.push({
+        name: obj.name || '(unnamed mesh)',
+        objectType: isSkinned ? 'SkinnedMesh' : 'Mesh',
+        visible: obj.visible,
+        visibleInHierarchy: isHierarchyVisible(obj, innerRoot),
+        vertexCount: obj.geometry?.attributes?.position?.count ?? 0,
+        indexCount: obj.geometry?.index?.count ?? 0,
+        materialNames: materials.filter(Boolean).map((material) => material.name || '(unnamed material)'),
+        skeletonBoneCount: isSkinned ? obj.skeleton?.bones.length ?? 0 : 0,
+        hasSkinIndex: Boolean(obj.geometry?.getAttribute('skinIndex')),
+        hasSkinWeight: Boolean(obj.geometry?.getAttribute('skinWeight')),
+        skinningAudit: skinAudit ?? null,
+      });
+    } else {
+      meshAuditTruncatedCount++;
+    }
   });
   boneCount = seenBones.size;
   sceneRoot.updateMatrixWorld(true);
@@ -5408,9 +5448,18 @@ export async function loadAvatarFromRecord(
   const unresolvedMenuControlCount = (record.vrcControls ?? []).filter(
     (control) => !toggles.some((item) => item.id === control.id)
   ).length;
+  const skinningIntegrityWarningCount = meshAudit.reduce((count, mesh) => {
+    const audit = mesh.skinningAudit as Record<string, unknown> | null;
+    if (!audit) return count;
+    return count +
+      Number(audit.invalidWeightCount ?? 0) +
+      Number(audit.invalidBoneIndexCount ?? 0) +
+      Number(audit.zeroWeightVertexCount ?? 0);
+  }, 0);
   const auditHasWarnings =
     (record.format === 'fbx' && skinnedMeshCount === 0) ||
     skinnedMeshesWithoutSkeleton > 0 ||
+    skinningIntegrityWarningCount > 0 ||
     partialVrcToggleCount > 0 ||
     unresolvedMenuControlCount > 0;
   logDiagnostic(
@@ -5428,6 +5477,9 @@ export async function loadAvatarFromRecord(
       skinnedMeshesWithoutSkeleton,
       boneCount,
       materialSlotCount,
+      meshAudit,
+      meshAuditTruncatedCount,
+      skinningIntegrityWarningCount,
       decodedTextureCount: allTextures.size,
       auxiliaryFileCount: auxKeys.length,
       visibleCharacterHeight: Number.isFinite(finalVisibleHeight)
