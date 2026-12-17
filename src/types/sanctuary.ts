@@ -44,6 +44,9 @@ export interface VrcExtractedControl {
   supportsSlider: boolean;
   defaultValue: number;
   targets: VrcActionTarget[];
+  source?: 'vrchat-menu' | 'modular-avatar' | 'vrcfury';
+  exclusiveTags?: string[];
+  exclusiveOffState?: boolean;
 }
 
 export interface UnityJointConstraintSpec {
@@ -163,6 +166,10 @@ export interface ModelToggleItem {
   value: number;
   supportsSlider: boolean;
   vrcTargets?: VrcActionTarget[];
+  folderHint?: string;
+  defaultValue?: number;
+  exclusiveTags?: string[];
+  exclusiveOffState?: boolean;
 }
 
 export interface SpawnedCharacterInfo {
