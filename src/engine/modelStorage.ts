@@ -1972,8 +1972,23 @@ async function extractMergedUnityPackage(
     animByGuid,
     packageFilename
   );
+  const unsupportedVrcActionTypeCounts = new Map<string, number>();
+  for (const control of prefabInfo.vrcFuryControls) {
+    for (const detail of control.unsupportedActions ?? []) {
+      const actionType = detail.split(':', 1)[0].trim() || 'Unknown action';
+      unsupportedVrcActionTypeCounts.set(
+        actionType,
+        (unsupportedVrcActionTypeCounts.get(actionType) ?? 0) + 1
+      );
+    }
+  }
+  const hasVrcFuryLimitations =
+    prefabInfo.vrcFuryScan.unsupportedControls > 0 ||
+    unsupportedVrcActionTypeCounts.size > 0;
   logDiagnostic(
-    prefabInfo.vrcFuryScan.controlsResolved > 0 ? 'info' : 'warning',
+    prefabInfo.vrcFuryScan.controlsResolved > 0 && !hasVrcFuryLimitations
+      ? 'info'
+      : 'warning',
     'vrcfury',
     'VRCFury package scan complete',
     {
@@ -1985,6 +2000,7 @@ async function extractMergedUnityPackage(
       toggleFeaturesFound: prefabInfo.vrcFuryScan.toggleFeaturesFound,
       controlsResolved: prefabInfo.vrcFuryScan.controlsResolved,
       unsupportedControls: prefabInfo.vrcFuryScan.unsupportedControls,
+      unsupportedActionTypes: Object.fromEntries(unsupportedVrcActionTypeCounts),
       ignoredControls: prefabInfo.vrcFuryScan.ignoredControls,
       menuRootsFound: prefabInfo.vrcFuryScan.menuRootsFound,
       rootMenuGuidFound: Boolean(prefabInfo.rootMenuGuid),
