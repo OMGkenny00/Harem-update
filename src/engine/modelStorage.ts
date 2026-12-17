@@ -4201,7 +4201,8 @@ export async function loadAvatarFromRecord(
     format: record.format,
     sourcePackage: record.sourcePackage,
     primaryAssetName: record.primaryAssetName,
-    extraModelCount: record.extraModels?.length ?? 0,
+    extraModelCount: record.extraModels?.filter((model) => model.role !== 'optional').length ?? 0,
+    optionalPackageAssetCount: record.extraModels?.filter((model) => model.role === 'optional').length ?? 0,
     auxiliaryFileCount: auxKeys.length,
   });
 
@@ -4351,7 +4352,7 @@ export async function loadAvatarFromRecord(
       const sub = mergeableExtraModels[i];
       const pct = 20 + Math.round(((i + 1) / mergeableExtraModels.length) * 20);
       onProgress?.(
-        `Parsing part ${i + 1}/${record.extraModels.length}...`,
+        `Parsing part ${i + 1}/${mergeableExtraModels.length}...`,
         pct
       );
       await maybeYield();
