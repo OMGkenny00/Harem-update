@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {
   CharacterPhysicsMode,
   ImportedModelSummary,
+  ModelToggleItem,
   RoomState,
   RoomTheme,
   SpawnedCharacterInfo,
