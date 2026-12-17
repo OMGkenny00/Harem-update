@@ -18,6 +18,12 @@ export interface VrcFuryParserOptions {
 export interface VrcFuryParseResult {
   controls: VrcExtractedControl[];
   menuRoots: Array<{ guid: string; prefix: string }>;
+  /** Number of enabled VRCFury MonoBehaviours found in the scanned Unity YAML. */
+  scriptComponentsFound: number;
+  /** Number of those components containing a parsed SerializeReference graph. */
+  managedReferenceComponentsFound: number;
+  /** Number of Toggle feature nodes, including features later skipped as unsupported. */
+  toggleFeaturesFound: number;
   componentsScanned: number;
   unsupportedControls: number;
   ignoredControls: number;
@@ -226,6 +232,9 @@ export function parseVrcFuryToggleComponents(
 ): VrcFuryParseResult {
   const controls: VrcExtractedControl[] = [];
   const menuRoots: Array<{ guid: string; prefix: string }> = [];
+  let scriptComponentsFound = 0;
+  let managedReferenceComponentsFound = 0;
+  let toggleFeaturesFound = 0;
   let componentsScanned = 0;
   let unsupportedControls = 0;
   let ignoredControls = 0;
@@ -260,6 +269,7 @@ export function parseVrcFuryToggleComponents(
     const toggleEntries = candidates.filter((entry) =>
       entry.className === 'Toggle' && entry.namespace === 'VF.Model.Feature'
     );
+    toggleFeaturesFound += toggleEntries.length;
     if (toggleEntries.length === 0) continue;
 
     componentsScanned++;
@@ -448,6 +458,9 @@ export function parseVrcFuryToggleComponents(
   return {
     controls,
     menuRoots,
+    scriptComponentsFound,
+    managedReferenceComponentsFound,
+    toggleFeaturesFound,
     componentsScanned,
     unsupportedControls,
     ignoredControls,
