@@ -3830,7 +3830,7 @@ export class SanctuaryPhysicsWorld {
         }
       });
       inst.visualRoot.updateMatrixWorld(true);
-      releasePooledAvatarAsset(inst.modelId);
+      releasePooledAvatarAsset(inst.modelId, inst.visualRoot);
     } else {
       inst.visualRoot.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
