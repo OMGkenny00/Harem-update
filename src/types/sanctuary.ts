@@ -111,6 +111,42 @@ export interface UnityPackageSelection {
   assetName?: string;
 }
 
+export interface UnityPackageImportReport {
+  version: 1;
+  sourcePackage: string;
+  importedAt: number;
+  archiveEntryCount: number;
+  indexedAssetCount: number;
+  assetCountsByExtension: Record<string, number>;
+  modelAssetCount: number;
+  excludedUtilityModels: string[];
+  utilityFilterFallbackUsed: boolean;
+  excludedDuplicateModels: string[];
+  excludedUnreferencedModels: string[];
+  usedPrefabDependencyGraph: boolean;
+  referencedModelGuidCount: number;
+  selectedModelAssets: Array<{
+    name: string;
+    format: ImportedModelFormat;
+    byteLength: number;
+    role: 'primary' | 'secondary';
+  }>;
+  avatarDescriptorFound: boolean;
+  prefabCount: number;
+  sceneCount: number;
+  parsedMaterialCount: number;
+  textureAssetsFound: number;
+  textureAssetsRetained: number;
+  controls: {
+    total: number;
+    vrchatMenu: number;
+    modularAvatar: number;
+    vrcFury: number;
+    partialVrcFury: number;
+  };
+  warnings: string[];
+}
+
 export interface ImportedModelRecord {
   id: string;
   name: string;
@@ -120,6 +156,8 @@ export interface ImportedModelRecord {
   primaryAssetName?: string;
   /** Persisted composition choice for UnityPackages containing multiple model assets. */
   unityPackageSelection?: UnityPackageSelection;
+  /** Serializable import audit for the source UnityPackage; never contains binary assets. */
+  unityPackageImportReport?: UnityPackageImportReport;
   data: ArrayBuffer;
   extraModels?: ExtraSubModel[];
   auxFiles: Record<string, ArrayBuffer>;
@@ -142,6 +180,8 @@ export interface ImportedModelSummary {
   packageAssets?: string[];
   /** Persisted choice shown in the avatar library selector. */
   unityPackageSelection?: UnityPackageSelection;
+  /** Import audit summary for UnityPackage-backed library entries. */
+  unityPackageImportReport?: UnityPackageImportReport;
   addedAt: number;
 }
 
