@@ -276,7 +276,6 @@ export function parseVrcFuryToggleComponents(
       entry.className === 'Toggle' && entry.namespace === 'VF.Model.Feature'
     );
     toggleFeaturesFound += toggleEntries.length;
-    toggleFeaturesFound += toggleEntries.length;
     if (toggleEntries.length === 0) continue;
 
     componentsScanned++;
