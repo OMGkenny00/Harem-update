@@ -29,7 +29,7 @@ import {
 
 const DB_NAME = 'sanctuary_vrm_library_v2';
 const STORE_NAME = 'models';
-const SUMMARY_CACHE_KEY = 'sanctuary_library_summaries_v2';
+const SUMMARY_CACHE_KEY = 'sanctuary_library_summaries_v3';
 
 const BLANK_1X1_PNG =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
