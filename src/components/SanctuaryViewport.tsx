@@ -970,12 +970,12 @@ export const SanctuaryViewport = forwardRef<
           if (it.category !== category) return;
           if ((it.folderHint?.trim() ?? '') !== folderPath) return;
           if (active) {
-            if (it.supportsSlider) return;
+            if (it.supportsSlider || (it.exclusiveTags?.length ?? 0) > 0) return;
             if (/^(?:off|hide|remove|no|censor|collider)[_\s-]/i.test(it.targetName)) return;
             if (/^(?:off|hide|remove|no\s)/i.test(it.label)) return;
             if (it.vrcTargets?.[0]?.type === 'mesh' && it.vrcTargets[0].onValue === 0) return;
           }
-          applyToggleNumericValue(inst, it, active ? 1 : 0);
+          applyToggleWithExclusivity(inst, it, active ? 1 : 0);
         });
         saveModelTogglePreset(inst.modelId, inst.toggles);
         refreshVrMenu();
