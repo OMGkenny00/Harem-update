@@ -4357,7 +4357,11 @@ export async function loadAvatarFromRecord(
             score: subScore,
             role:
               sub.role ??
-              (isAddonAssetPath(sub.name) ? 'attachment' : 'body-candidate'),
+              (!isAddonAssetPath(sub.name) &&
+              (isBaseBodyAssetPath(sub.name) ||
+                scorePackageAssetNameAffinity(packageIdentity, sub.name) >= 0.65)
+                ? 'body-candidate'
+                : 'attachment'),
           });
         }
       } catch (error) {
