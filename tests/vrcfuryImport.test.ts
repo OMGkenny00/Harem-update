@@ -156,7 +156,7 @@ assert.deepEqual(
 );
 assert.equal(parsed.controls.some((control) => control.label === 'GoGo Loco'), false);
 assert.equal(parsed.controls.some((control) => control.label === 'Move'), false);
-assert.equal(parsed.ignoredControls, 1, 'ignored VRChat-only controls are counted');
+assert.equal(parsed.ignoredControls, 2, 'ignored VRChat-only toggle and Full Controller menu are counted');
 
 // Verify the same exclusive-group helper used by the runtime.
 const makeToggle = (
