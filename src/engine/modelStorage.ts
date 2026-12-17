@@ -5445,9 +5445,37 @@ export async function loadAvatarFromRecord(
   const partialVrcToggleCount = toggles.filter(
     (item) => (item.unsupportedActions?.length ?? 0) > 0
   ).length;
-  const unresolvedMenuControlCount = (record.vrcControls ?? []).filter(
-    (control) => !toggles.some((item) => item.id === control.id)
-  ).length;
+  const unresolvedMenuControls = (record.vrcControls ?? [])
+    .filter((control) => !toggles.some((item) => item.id === control.id));
+  const unresolvedMenuControlCount = unresolvedMenuControls.length;
+  const toggleAudit = toggles.slice(0, 100).map((item) => ({
+    id: item.id,
+    label: item.label,
+    kind: item.kind,
+    category: item.category,
+    source: item.source ?? null,
+    folderHint: item.folderHint ?? null,
+    targetCount: item.vrcTargets?.length ?? 0,
+    targets: (item.vrcTargets ?? []).slice(0, 12).map((target) => ({
+      type: target.type,
+      targetName: target.targetName,
+      rendererName: target.rendererName ?? null,
+    })),
+    unsupportedActions: item.unsupportedActions ?? [],
+  }));
+  const unresolvedMenuControlAudit = unresolvedMenuControls.slice(0, 50).map((control) => ({
+    id: control.id,
+    label: control.label,
+    source: control.source ?? null,
+    folderHint: control.folderHint ?? null,
+    targetCount: control.targets.length,
+    targets: control.targets.slice(0, 12).map((target) => ({
+      type: target.type,
+      targetName: target.targetName,
+      rendererName: target.rendererName ?? null,
+    })),
+    unsupportedActions: control.unsupportedActions ?? [],
+  }));
   const skinningIntegrityWarningCount = meshAudit.reduce((count, mesh) => {
     const audit = mesh.skinningAudit as Record<string, unknown> | null;
     if (!audit) return count;
@@ -5489,6 +5517,8 @@ export async function loadAvatarFromRecord(
       vrcFuryToggleCount: toggles.filter((item) => item.source === 'vrcfury').length,
       partialVrcToggleCount,
       unresolvedMenuControlCount,
+      unresolvedMenuControlAudit,
+      toggleAudit,
     }
   );
 
