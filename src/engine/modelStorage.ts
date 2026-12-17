@@ -638,6 +638,16 @@ interface PrefabSummary {
   modularControls: VrcExtractedControl[];
   vrcFuryControls: VrcExtractedControl[];
   vrcMenuRoots: Array<{ guid: string; prefix: string }>;
+  vrcFuryScan: {
+    yamlAssetsScanned: number;
+    scriptComponentsFound: number;
+    managedReferenceComponentsFound: number;
+    toggleFeaturesFound: number;
+    controlsResolved: number;
+    unsupportedControls: number;
+    ignoredControls: number;
+    menuRootsFound: number;
+  };
   unityConstraints?: UnityPackageConstraints;
 }
 
@@ -715,6 +725,16 @@ function parseUnityPrefabs(
   const modularControls: VrcExtractedControl[] = [];
   const vrcFuryControls: VrcExtractedControl[] = [];
   const vrcMenuRoots: Array<{ guid: string; prefix: string }> = [];
+  const vrcFuryScan = {
+    yamlAssetsScanned: 0,
+    scriptComponentsFound: 0,
+    managedReferenceComponentsFound: 0,
+    toggleFeaturesFound: 0,
+    controlsResolved: 0,
+    unsupportedControls: 0,
+    ignoredControls: 0,
+    menuRootsFound: 0,
+  };
   const jointSpecs: UnityJointConstraintSpec[] = [];
   const physBoneSpecByRoot = new Map<string, UnityPhysBoneConstraintSpec>();
   const transformSpecs: UnityTransformConstraintSpec[] = [];
@@ -1357,6 +1377,7 @@ function parseUnityPrefabs(
       // VRCFury stores each feature in a SerializeReference graph. Read Toggle actions
       // and Full Controller menu assets directly from that graph.
       const componentBlocks = text.split(/^--- !u!114 &/m);
+      vrcFuryScan.yamlAssetsScanned++;
       const vrcFuryResult = parseVrcFuryToggleComponents(text, {
         assetGuid: item.guid,
         resolveObjectRef: resolveObjRef,
@@ -1379,19 +1400,18 @@ function parseUnityPrefabs(
             (isInWinningSubtree(componentTransform) && isTrEffectiveActive(componentTransform));
         },
       });
+      vrcFuryScan.scriptComponentsFound += vrcFuryResult.scriptComponentsFound;
+      vrcFuryScan.managedReferenceComponentsFound += vrcFuryResult.managedReferenceComponentsFound;
+      vrcFuryScan.toggleFeaturesFound += vrcFuryResult.toggleFeaturesFound;
+      vrcFuryScan.controlsResolved += vrcFuryResult.controls.length;
+      vrcFuryScan.unsupportedControls += vrcFuryResult.unsupportedControls;
+      vrcFuryScan.ignoredControls += vrcFuryResult.ignoredControls;
+      vrcFuryScan.menuRootsFound += vrcFuryResult.menuRoots.length;
       if (vrcFuryResult.controls.length > 0) {
         vrcFuryControls.push(...vrcFuryResult.controls);
       }
       if (vrcFuryResult.menuRoots.length > 0) {
         vrcMenuRoots.push(...vrcFuryResult.menuRoots);
-      }
-      if (vrcFuryResult.componentsScanned > 0) {
-        logDiagnostic('info', 'vrcfury', 'VRCFury toggle features extracted', {
-          componentCount: vrcFuryResult.componentsScanned,
-          toggleCount: vrcFuryResult.controls.length,
-          unsupportedControls: vrcFuryResult.unsupportedControls,
-          ignoredControls: vrcFuryResult.ignoredControls,
-        });
       }
 
       // Extract Modular Avatar ObjectToggle / MenuItem definitions if present on prefabs.
@@ -1461,6 +1481,7 @@ function parseUnityPrefabs(
     modularControls,
     vrcFuryControls,
     vrcMenuRoots,
+    vrcFuryScan,
     unityConstraints,
   };
 }
@@ -1949,6 +1970,24 @@ async function extractMergedUnityPackage(
     fbxFileIdToNameByGuid,
     animByGuid,
     packageFilename
+  );
+  logDiagnostic(
+    prefabInfo.vrcFuryScan.controlsResolved > 0 ? 'info' : 'warning',
+    'vrcfury',
+    'VRCFury package scan complete',
+    {
+      packageFilename,
+      avatarDescriptorFound: prefabInfo.hasAvatarDescriptor,
+      scannedYamlAssets: prefabInfo.vrcFuryScan.yamlAssetsScanned,
+      scriptComponentsFound: prefabInfo.vrcFuryScan.scriptComponentsFound,
+      managedReferenceComponentsFound: prefabInfo.vrcFuryScan.managedReferenceComponentsFound,
+      toggleFeaturesFound: prefabInfo.vrcFuryScan.toggleFeaturesFound,
+      controlsResolved: prefabInfo.vrcFuryScan.controlsResolved,
+      unsupportedControls: prefabInfo.vrcFuryScan.unsupportedControls,
+      ignoredControls: prefabInfo.vrcFuryScan.ignoredControls,
+      menuRootsFound: prefabInfo.vrcFuryScan.menuRootsFound,
+      rootMenuGuidFound: Boolean(prefabInfo.rootMenuGuid),
+    }
   );
   const paramToActions = parseUnityControllerBindings(controllerTexts, animByGuid);
   const vrcControls = [
