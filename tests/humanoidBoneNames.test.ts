@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {
   getHumanoidBoneSide,
   normalizeHumanoidBoneLabel,
+  selectBestHumanoidBoneCandidate,
 } from '../src/engine/humanoidBoneNames';
 
 const sideCases: Array<[string, 'left' | 'right' | null]> = [
@@ -44,3 +45,30 @@ for (const [name, expected] of labelCases) {
 }
 
 console.log('Humanoid bone-name tests passed.');
+
+const structuralA = { name: 'avatar-arm', children: 4 };
+const structuralB = { name: 'accessory-arm', children: 0 };
+assert.equal(
+  selectBestHumanoidBoneCandidate([
+    { value: structuralB, specificity: 8, descendantCount: 0 },
+    { value: structuralA, specificity: 8, descendantCount: 4 },
+  ]),
+  structuralA,
+  'prefer the candidate with the larger descendant chain'
+);
+assert.equal(
+  selectBestHumanoidBoneCandidate([
+    { value: structuralA, specificity: 8, descendantCount: 4 },
+    { value: structuralB, specificity: 8, descendantCount: 4 },
+  ]),
+  null,
+  'leave equally ranked duplicate bones unmapped instead of guessing'
+);
+assert.equal(
+  selectBestHumanoidBoneCandidate([
+    { value: structuralA, specificity: 4, descendantCount: 20 },
+    { value: structuralB, specificity: 8, descendantCount: 0 },
+  ]),
+  structuralB,
+  'prefer a semantically specific bone label before chain size'
+);
