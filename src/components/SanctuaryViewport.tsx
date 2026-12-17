@@ -11,7 +11,6 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   acquireAvatarAssetForSpawn,
   applyToggleItemValueToScene,
-  evictPreloadedModel,
   getStoredModel,
   preloadModelById,
   resetPooledAvatarToggles,
