@@ -5208,6 +5208,36 @@ export function applyToggleItemValueToScene(
   }
 }
 
+function normalizeExclusiveToggleGroups(
+  toggles: ModelToggleItem[],
+  applyValue: (item: ModelToggleItem, value: number) => void
+): void {
+  const membersByTag = new Map<string, ModelToggleItem[]>();
+  for (const item of toggles) {
+    for (const tag of item.exclusiveTags ?? []) {
+      if (!membersByTag.has(tag)) membersByTag.set(tag, []);
+      membersByTag.get(tag)!.push(item);
+    }
+  }
+
+  for (const members of membersByTag.values()) {
+    const activeChoice = members.find(
+      (item) => item.active && !item.exclusiveOffState
+    );
+    if (activeChoice) {
+      members.forEach((item) => {
+        if (item.id !== activeChoice.id && (item.active || item.exclusiveOffState)) {
+          applyValue(item, 0);
+        }
+      });
+    } else {
+      members
+        .filter((item) => item.exclusiveOffState && !item.active)
+        .forEach((item) => applyValue(item, 1));
+    }
+  }
+}
+
 export function applySavedTogglePreset(
   modelId: string,
   toggles: ModelToggleItem[],
@@ -5216,20 +5246,24 @@ export function applySavedTogglePreset(
   vrm: VRM | null
 ): void {
   const preset = readAllTogglePresets()[modelId];
-  if (!preset) return;
-
-  for (let i = 0; i < toggles.length; i++) {
-    const item = toggles[i];
-    if (!(item.id in preset)) continue;
-    const rawVal = preset[item.id];
-    const numVal =
-      typeof rawVal === 'number'
-        ? Math.max(0, Math.min(1, rawVal))
-        : rawVal
-          ? 1
-          : 0;
-    applyToggleItemValueToScene(item, numVal, meshesById, blendshapesById, vrm);
+  if (preset) {
+    for (let i = 0; i < toggles.length; i++) {
+      const item = toggles[i];
+      if (!(item.id in preset)) continue;
+      const rawVal = preset[item.id];
+      const numVal =
+        typeof rawVal === 'number'
+          ? Math.max(0, Math.min(1, rawVal))
+          : rawVal
+            ? 1
+            : 0;
+      applyToggleItemValueToScene(item, numVal, meshesById, blendshapesById, vrm);
+    }
   }
+
+  normalizeExclusiveToggleGroups(toggles, (item, value) => {
+    applyToggleItemValueToScene(item, value, meshesById, blendshapesById, vrm);
+  });
 }
 
 // ---------- In-Memory VR Preload Pool (Zero-Lag Spawning in VR) ----------
@@ -5335,10 +5369,19 @@ export function resetPooledAvatarToggles(modelId: string): void {
   const { asset } = entry;
   asset.toggles.forEach((item, idx) => {
     const defVal =
-      asset.defaultToggleValues[idx] ?? (item.supportsSlider ? 0 : 1);
+      asset.defaultToggleValues[idx] ?? item.defaultValue ?? (item.supportsSlider ? 0 : 1);
     applyToggleItemValueToScene(
       item,
       defVal,
+      asset.meshesById,
+      asset.blendshapesById,
+      asset.vrm
+    );
+  });
+  normalizeExclusiveToggleGroups(asset.toggles, (item, value) => {
+    applyToggleItemValueToScene(
+      item,
+      value,
       asset.meshesById,
       asset.blendshapesById,
       asset.vrm
