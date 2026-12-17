@@ -178,6 +178,12 @@ function parseMenuPath(path: string): { label: string; folderHint?: string } {
   };
 }
 
+function normalizeWeight(value: number): number {
+  return value > 1.5
+    ? Math.max(0, Math.min(1, value / 100))
+    : Math.max(0, Math.min(1, value));
+}
+
 function parseFullControllerMenuRoots(data: string): Array<{ guid: string; prefix: string }> {
   const menuRefs = Array.from(
     data.matchAll(/^\s*-\s*menu:\s*\{[^}]*guid:\s*([a-fA-F0-9]{32})[^}]*\}/gm)
