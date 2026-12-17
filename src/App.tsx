@@ -22,6 +22,7 @@ import {
   isModelPreloaded,
   listStoredModels,
   mergeStoredModels,
+  updateUnityPackageSelection,
 } from './engine/modelStorage';
 import { downloadDiagnosticsBundle, logDiagnostic } from './engine/diagnostics';
 import {
@@ -29,6 +30,7 @@ import {
   INITIAL_ROOM_STATE,
   RoomState,
   XrSupportStatus,
+  UnityPackageSelection,
 } from './types/sanctuary';
 
 export default function App() {
@@ -133,6 +135,38 @@ export default function App() {
       return next;
     });
     await refreshLibrary();
+  };
+
+  const handlePackageSelectionChange = async (modelId: string, value: string) => {
+    const selection: UnityPackageSelection =
+      value === 'combined'
+        ? { mode: 'combined' }
+        : { mode: 'single', assetName: value.replace(/^single:/, '') };
+
+    setImporting(true);
+    setErrorNotice(null);
+    setStatusNotice('Updating UnityPackage model selection...');
+    setStatusProgress(55);
+    try {
+      await updateUnityPackageSelection(modelId, selection);
+      await refreshLibrary();
+      logDiagnostic('info', 'unitypackage', 'Avatar library package selection changed', {
+        modelId,
+        selection,
+      });
+      setStatusProgress(100);
+    } catch (error) {
+      logDiagnostic('error', 'unitypackage', 'Could not update package model selection', {
+        modelId,
+        value,
+        error,
+      });
+      setErrorNotice('Could not change the UnityPackage model selection.');
+    } finally {
+      setImporting(false);
+      setStatusNotice(null);
+      setStatusProgress(0);
+    }
   };
 
   const toggleMergeSelect = (id: string) => {
@@ -582,7 +616,7 @@ export default function App() {
                             <Square className="w-4 h-4" />
                           )}
                         </button>
-                        <div className="min-w-0 flex-1">
+                        <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex items-center gap-1.5">
                             <p className="font-medium text-slate-100 truncate">
                               {item.name}
@@ -599,10 +633,34 @@ export default function App() {
                           <p className="text-[11px] text-slate-400 truncate">
                             {item.format.toUpperCase()}
                             {item.mergedCount > 1
-                              ? ` · ${item.mergedCount} merged`
+                              ? ` · ${item.mergedCount} package models`
                               : ''}
                             {isReady ? ' · Ready for VR' : ''}
                           </p>
+                          {item.packageAssets && item.packageAssets.length > 1 && (
+                            <select
+                              value={
+                                item.unityPackageSelection?.mode === 'single' &&
+                                item.unityPackageSelection.assetName
+                                  ? `single:${item.unityPackageSelection.assetName}`
+                                  : 'combined'
+                              }
+                              disabled={importing || startLoading}
+                              onChange={(event) =>
+                                void handlePackageSelectionChange(item.id, event.target.value)
+                              }
+                              aria-label={`Choose model assets for ${item.name}`}
+                              title="Choose which UnityPackage model assets are loaded"
+                              className="w-full max-w-[260px] rounded-md border border-white/10 bg-[#131a29] px-2 py-1 text-[10px] text-slate-200 outline-none focus:border-sky-400 disabled:opacity-50"
+                            >
+                              <option value="combined">Combine all package models</option>
+                              {item.packageAssets.map((assetName) => (
+                                <option key={assetName} value={`single:${assetName}`}>
+                                  Only: {assetName}
+                                </option>
+                              ))}
+                            </select>
+                          )}
                         </div>
                         <button
                           type="button"
