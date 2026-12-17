@@ -1,4 +1,5 @@
 import type {
+  ModelToggleItem,
   ToggleCategory,
   VrcActionTarget,
   VrcExtractedControl,
