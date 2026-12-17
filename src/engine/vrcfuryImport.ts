@@ -120,7 +120,6 @@ function parseManagedReferences(componentText: string): Map<string, ManagedRefer
     const classMatch = entryText.match(/\bclass:\s*([^,}\r\n]+)/);
     const namespaceMatch = entryText.match(/\bns:\s*([^,}\r\n]+)/);
     const data = extractYamlSection(entryText, 'data');
-    if (componentText.includes('Clothes/Coat')) {
     if (!classMatch || !data) continue;
 
     const rid = current[2];
@@ -209,7 +208,6 @@ export function parseVrcFuryToggleComponents(
     if (references.size === 0) continue;
 
     const rootRids = parseComponentToggleRefs(componentText);
-    if (componentText.includes('Clothes/Coat')) {
     const candidates = rootRids.length > 0
       ? rootRids.map((rid) => references.get(rid)).filter((entry): entry is ManagedReferenceEntry => Boolean(entry))
       : Array.from(references.values()).filter((entry) =>
