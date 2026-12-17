@@ -135,16 +135,29 @@ function readObjectReference(
   source: string,
   key: string
 ): { fileId: string; guid?: string } | null {
-  const section = extractYamlSection(source, key);
-  const searchText = section || source;
   const keyPattern = new RegExp(
     '(?:^|\\n)\\s*' + escapeRegExp(key) +
       '\\s*:\\s*\\{[^}]*fileID:\\s*(-?\\d+)(?:,\\s*guid:\\s*([a-fA-F0-9]{32}))?[^}]*\\}',
     'm'
   );
-  const match = searchText.match(keyPattern);
-  if (!match || match[1] === '0') return null;
-  return { fileId: match[1], guid: match[2]?.toLowerCase() };
+  const inlineMatch = source.match(keyPattern);
+  if (inlineMatch && inlineMatch[1] !== '0') {
+    return { fileId: inlineMatch[1], guid: inlineMatch[2]?.toLowerCase() };
+  }
+
+  // Unity serializes some PPtr values as an expanded YAML mapping:
+  // clip:
+  //   fileID: 7400000
+  //   guid: ...
+  const section = extractYamlSection(source, key);
+  if (!section) return null;
+  const fileIdMatch = section.match(/\\bfileID:\\s*(-?\\d+)/);
+  if (!fileIdMatch || fileIdMatch[1] === '0') return null;
+  const guidMatch = section.match(/\\bguid:\\s*([a-fA-F0-9]{32})/);
+  return {
+    fileId: fileIdMatch[1],
+    guid: guidMatch?.[1]?.toLowerCase(),
+  };
 }
 
 function parseMenuPath(path: string): { label: string; folderHint?: string } {
@@ -227,7 +240,11 @@ export function parseVrcFuryToggleComponents(
 
       const slider = readBoolean(data, 'slider');
       const separateLocal = readBoolean(data, 'separateLocal');
-      const stateSection = extractYamlSection(data, separateLocal ? 'localState' : 'state');
+      const localStateSection = separateLocal ? extractYamlSection(data, 'localState') : '';
+      const localStateHasActions = /(?:^|\\n)\\s*actions:\\s*(?:\\r?\\n|$)/.test(localStateSection);
+      const stateSection = localStateHasActions
+        ? localStateSection
+        : extractYamlSection(data, 'state');
       const stateRefs = readReferenceIds(extractYamlSection(stateSection, 'actions'));
       const targetMap = new Map<string, VrcActionTarget>();
       let unsupportedActionCount = 0;
