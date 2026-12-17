@@ -92,3 +92,39 @@ export function selectBestHumanoidBoneCandidate<T>(
   }
   return best.value;
 }
+
+
+/**
+ * Pick the best single skeleton for driving an avatar. Unity FBX exports can
+ * contain several SkinnedMeshes with duplicated copies of the same named rig.
+ * Mapping against every bone in the scene makes those copies look ambiguous.
+ */
+export function selectBestHumanoidSkeletonCandidate<T>(
+  candidates: Array<{
+    value: T;
+    mappedRoleCount: number;
+    isBodyMesh: boolean;
+    vertexCount: number;
+    boneCount: number;
+  }>
+): T | null {
+  if (candidates.length === 0) return null;
+  const ranked = candidates.slice().sort((a, b) =>
+    b.mappedRoleCount - a.mappedRoleCount ||
+    Number(b.isBodyMesh) - Number(a.isBodyMesh) ||
+    b.vertexCount - a.vertexCount ||
+    b.boneCount - a.boneCount
+  );
+  const best = ranked[0];
+  const runnerUp = ranked[1];
+  if (
+    runnerUp &&
+    runnerUp.mappedRoleCount === best.mappedRoleCount &&
+    runnerUp.isBodyMesh === best.isBodyMesh &&
+    runnerUp.vertexCount === best.vertexCount &&
+    runnerUp.boneCount === best.boneCount
+  ) {
+    return null;
+  }
+  return best.value;
+}
