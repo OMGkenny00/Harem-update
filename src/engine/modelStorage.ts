@@ -4380,7 +4380,21 @@ export async function loadAvatarFromRecord(
     const bodyCandidates = parsedParts
       .filter((part) => part.role === 'body-candidate' && part.score >= 0)
       .sort((a, b) => b.score - a.score);
-    const primPart = bodyCandidates[0] ?? parsedParts[0];
+    const manifestPrimary = parsedParts.find(
+      (part) => part.name === (record.primaryAssetName ?? record.name)
+    );
+    const manifestNameAffinity = manifestPrimary
+      ? scorePackageAssetNameAffinity(packageIdentity, manifestPrimary.name)
+      : 0;
+    // A strong package/FBX name match is a deliberate import-time body signal.
+    // Preserve it rather than allowing a differently named full-rig FBX to win
+    // merely because it carries more bones or mesh vertices.
+    const primPart =
+      manifestPrimary &&
+      manifestPrimary.score >= 0 &&
+      manifestNameAffinity >= 0.65
+        ? manifestPrimary
+        : bodyCandidates[0] ?? manifestPrimary ?? parsedParts[0];
     if (!primPart) {
       throw new Error('UnityPackage import did not produce a parseable primary avatar asset.');
     }
@@ -4418,7 +4432,11 @@ export async function loadAvatarFromRecord(
         name: part.name,
         score: part.score,
       })),
-      selectionPolicy: 'anatomical-body-candidate-score',
+      manifestNameAffinity: Number(manifestNameAffinity.toFixed(3)),
+      selectionPolicy:
+        manifestPrimary && manifestPrimary === primPart && manifestNameAffinity >= 0.65
+          ? 'strong-package-name-match'
+          : 'anatomical-body-candidate-score',
     });
     innerRoot = primPart.root;
     vrm = primPart.vrm;
