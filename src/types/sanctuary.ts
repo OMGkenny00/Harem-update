@@ -98,6 +98,12 @@ export interface UnityPackageConstraints {
   transforms?: UnityTransformConstraintSpec[];
 }
 
+export interface UnityPackageSelection {
+  mode: 'combined' | 'single';
+  /** Exact extracted UnityPackage model asset name when mode is 'single'. */
+  assetName?: string;
+}
+
 export interface ImportedModelRecord {
   id: string;
   name: string;
@@ -105,6 +111,8 @@ export interface ImportedModelRecord {
   sourcePackage?: string;
   /** Name of the primary asset extracted from a multi-asset UnityPackage. */
   primaryAssetName?: string;
+  /** Persisted composition choice for UnityPackages containing multiple model assets. */
+  unityPackageSelection?: UnityPackageSelection;
   data: ArrayBuffer;
   extraModels?: ExtraSubModel[];
   auxFiles: Record<string, ArrayBuffer>;
@@ -123,6 +131,10 @@ export interface ImportedModelSummary {
   format: ImportedModelFormat;
   sourcePackage?: string;
   mergedCount: number;
+  /** Available independent model assets inside a UnityPackage. */
+  packageAssets?: string[];
+  /** Persisted choice shown in the avatar library selector. */
+  unityPackageSelection?: UnityPackageSelection;
   addedAt: number;
 }
 
