@@ -11,6 +11,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   acquireAvatarAssetForSpawn,
   applyToggleItemValueToScene,
+  normalizeExclusiveToggleGroups,
   getStoredModel,
   preloadModelById,
   resetPooledAvatarToggles,
@@ -1005,6 +1006,9 @@ export const SanctuaryViewport = forwardRef<
           inst.toggles.forEach((it) => {
             const resetValue = it.defaultValue ?? (it.supportsSlider ? 0 : 1);
             applyToggleNumericValue(inst, it, resetValue);
+          });
+          normalizeExclusiveToggleGroups(inst.toggles, (item, value) => {
+            applyToggleNumericValue(inst, item, value);
           });
         }
         refreshVrMenu();
