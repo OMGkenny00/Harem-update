@@ -5037,6 +5037,7 @@ export async function loadAvatarFromRecord(
       id: ctrl.id,
       kind: 'vrc',
       category: ctrl.category,
+      source: ctrl.source,
       label: ctrl.label,
       targetName: firstT?.targetName ?? ctrl.label,
       active: initVal > 0.02,
