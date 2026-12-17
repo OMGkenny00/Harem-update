@@ -604,6 +604,7 @@ export default function App() {
                   {library.map((item) => {
                     const checked = selectedForMerge.includes(item.id);
                     const isReady = Boolean(readyIds[item.id]);
+                    const importReport = item.unityPackageImportReport;
                     return (
                       <div
                         key={item.id}
@@ -665,6 +666,45 @@ export default function App() {
                                 </option>
                               ))}
                             </select>
+                          )}
+                          {importReport && (
+                            <details className="mt-1 text-[10px] text-slate-400">
+                              <summary className="cursor-pointer select-none hover:text-slate-200">
+                                Import audit · {importReport.warnings.length
+                                  ? `${importReport.warnings.length} warning(s)`
+                                  : 'no warnings'}
+                              </summary>
+                              <div className="mt-1 space-y-1 rounded-md bg-black/20 p-2">
+                                <p>
+                                  Archive: {importReport.archiveEntryCount} entries · {importReport.indexedAssetCount} indexed assets
+                                </p>
+                                <p>
+                                  Models: {importReport.modelAssetCount} candidates · {importReport.selectedModelAssets.length} retained · {importReport.excludedDuplicateModels.length} duplicates removed
+                                </p>
+                                <p>
+                                  Selection: {importReport.usedPrefabDependencyGraph
+                                    ? 'active prefab references'
+                                    : 'fallback scoring'}
+                                  {importReport.avatarDescriptorFound ? ' · avatar descriptor found' : ' · no avatar descriptor'}
+                                </p>
+                                <p>
+                                  Materials: {importReport.parsedMaterialCount} · Textures: {importReport.textureAssetsRetained}/{importReport.textureAssetsFound}
+                                </p>
+                                <p>
+                                  Controls: {importReport.controls.total} total · {importReport.controls.vrcFury} VRCFury · {importReport.controls.modularAvatar} Modular Avatar · {importReport.controls.vrchatMenu} VRChat menu
+                                </p>
+                                {importReport.selectedModelAssets.map((asset) => (
+                                  <p key={`${asset.role}:${asset.name}`} className="text-slate-300">
+                                    {asset.role === 'primary' ? 'Primary' : 'Secondary'}: {asset.name} ({(asset.byteLength / 1024 / 1024).toFixed(2)} MB)
+                                  </p>
+                                ))}
+                                {importReport.warnings.map((warning, index) => (
+                                  <p key={index} className="text-amber-300">
+                                    ⚠ {warning}
+                                  </p>
+                                ))}
+                              </div>
+                            </details>
                           )}
                         </div>
                         <button
