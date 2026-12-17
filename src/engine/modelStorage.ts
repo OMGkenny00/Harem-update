@@ -23,6 +23,7 @@ import {
   VrcActionTarget,
   VrcExtractedControl,
 } from '../types/sanctuary';
+import { parseVrcFuryToggleComponents } from './vrcfuryImport';
 
 const DB_NAME = 'sanctuary_vrm_library_v2';
 const STORE_NAME = 'models';
@@ -667,7 +668,8 @@ function parseUnityPrefabs(
   prefabAssets: UnityYamlAsset[],
   sceneAssets: UnityYamlAsset[],
   fbxFileIdToNameByGuid: Map<string, Map<string, string>>,
-  packageFilename = ''
+  packageFilename = '',
+  animByGuid: Map<string, string> = new Map()
 ): PrefabSummary {
   const referencedModelGuids = new Set<string>();
   const hiddenNames = new Set<string>();
@@ -1338,8 +1340,40 @@ function parseUnityPrefabs(
             supportsSlider: false,
             defaultValue: hiddenNames.has(targets[0].targetName) ? 0 : 1,
             targets,
+            source: 'modular-avatar',
           });
         }
+      }
+
+      const vrcFuryResult = parseVrcFuryToggleComponents(text, {
+        resolveObjectRef: resolveObjRef,
+        resolveAnimationTargets: (guid) => {
+          const animationText = animByGuid.get(guid);
+          return animationText ? parseUnityAnimTargets(animationText) : [];
+        },
+        isInitiallyActive: (targetName) => !hiddenNames.has(targetName),
+        classifyCategory: (rawName, folderHint, supportsSlider) =>
+          classifyToggleCategory(supportsSlider ? 'blendshape' : 'mesh', rawName, folderHint),
+        shouldIncludeComponent: (componentText) => {
+          const componentGoRef = componentText.match(
+            /m_GameObject:\s*\{fileID:\s*(\d+)\}/
+          );
+          if (!componentGoRef) return true;
+          const componentTransform = goToTr.get(componentGoRef[1]);
+          return !componentTransform ||
+            (isInWinningSubtree(componentTransform) && isTrEffectiveActive(componentTransform));
+        },
+      });
+      if (vrcFuryResult.controls.length > 0) {
+        modularControls.push(...vrcFuryResult.controls);
+      }
+      if (vrcFuryResult.componentsScanned > 0) {
+        logDiagnostic('info', 'vrcfury', 'VRCFury toggle features extracted', {
+          componentCount: vrcFuryResult.componentsScanned,
+          toggleCount: vrcFuryResult.controls.length,
+          unsupportedControls: vrcFuryResult.unsupportedControls,
+          ignoredControls: vrcFuryResult.ignoredControls,
+        });
       }
     }
   }
@@ -1590,6 +1624,7 @@ function parseVrcExpressionsMenus(
 
       // Support Toggle(2/102), Button(1/101), RadialPuppet(5/201), TwoAxis/FourAxisPuppet(4/104/105)
       if (!paramName && ctrlType !== 2 && ctrlType !== 102) continue;
+      if (/gogo[\s._-]*loco|go[\s._-]*go[\s._-]*loco/i.test(label)) continue;
       const valKey = paramName ? `${paramName}==${Math.round(ctrlVal)}` : '';
       const targets =
         (valKey ? paramToActions.get(valKey) : undefined) ??
@@ -1610,7 +1645,7 @@ function parseVrcExpressionsMenus(
         `${label} ${paramName}`,
         folderHint
       );
-      if (category === 'visemes') continue;
+      if (category === 'visemes' || targets.length === 0) continue;
 
       const paramDefault = paramName ? paramDefaults.get(paramName) ?? 0 : 0;
       const initMatchVal = Number.isFinite(ctrlVal) && ctrlVal > 1.5
@@ -1624,16 +1659,8 @@ function parseVrcExpressionsMenus(
         category,
         supportsSlider,
         defaultValue: initMatchVal,
-        targets: targets.length > 0
-          ? targets
-          : [
-              {
-                type: supportsSlider ? 'blendshape' : 'mesh',
-                targetName: paramName || label,
-                onValue: 1,
-                offValue: 0,
-              },
-            ],
+        targets,
+        source: 'vrchat-menu',
       });
     }
   };
@@ -1855,7 +1882,8 @@ async function extractMergedUnityPackage(
     prefabAssets,
     sceneAssets,
     fbxFileIdToNameByGuid,
-    packageFilename
+    packageFilename,
+    animByGuid
   );
   const paramToActions = parseUnityControllerBindings(controllerTexts, animByGuid);
   const vrcControls = [
