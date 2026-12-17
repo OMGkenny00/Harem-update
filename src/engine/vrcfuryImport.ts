@@ -119,6 +119,15 @@ function parseManagedReferences(componentText: string): Map<string, ManagedRefer
     const classMatch = entryText.match(/\bclass:\s*([^,}\r\n]+)/);
     const namespaceMatch = entryText.match(/\bns:\s*([^,}\r\n]+)/);
     const data = extractYamlSection(entryText, 'data');
+    if (componentText.includes('Clothes/Coat')) {
+      console.log('VRCFURY REFERENCE ENTRY DEBUG', {
+        rid: current[2],
+        classMatch: classMatch?.[1],
+        namespaceMatch: namespaceMatch?.[1],
+        hasData: Boolean(data),
+        entryText,
+      });
+    }
     if (!classMatch || !data) continue;
 
     const rid = current[2];
