@@ -4964,6 +4964,7 @@ export async function loadAvatarFromRecord(
         active: v > 0.02,
         value: v,
         supportsSlider: true,
+        defaultValue: v,
       });
     }
   });
