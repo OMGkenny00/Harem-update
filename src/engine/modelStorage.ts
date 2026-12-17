@@ -4167,16 +4167,23 @@ export async function loadAvatarFromRecord(
       }
     }
 
-    const validParts = parsedParts.filter((p) => p.score >= 0);
-    const orderedParts = validParts.length > 0 ? validParts : parsedParts;
-
-    // Always make the fullest humanoid body skeleton the primary root so Head/Hair/Outfit attach onto Body!
-    orderedParts.sort((a, b) => b.score - a.score);
+    // The package manifest already chose the primary asset from the active
+    // prefab dependency graph. Never replace it here based on mesh-name scores:
+    // accessory FBXs can contain more canonical bone names than the actual body.
+    // Scores are still retained for diagnostics and for filtering secondary parts.
+    const primaryPart = parsedParts[0];
+    const secondaryParts = parsedParts.slice(1).filter((part) => part.score >= 0);
+    const orderedParts = primaryPart ? [primaryPart, ...secondaryParts] : parsedParts;
     const primPart = orderedParts[0];
-    logDiagnostic('info', 'model-load', 'Merged model parts scored and primary selected', {
+    if (!primPart) {
+      throw new Error('UnityPackage import did not produce a parseable primary avatar asset.');
+    }
+    logDiagnostic('info', 'model-load', 'UnityPackage primary avatar preserved from package manifest', {
       modelId: record.id,
       selectedPrimary: { name: primPart.name, score: primPart.score, format: primPart.format },
+      primaryWasPreserved: true,
       secondaryParts: orderedParts.slice(1).map((part) => ({ name: part.name, score: part.score, format: part.format })),
+      selectionPolicy: 'prefab-dependency-order',
     });
     innerRoot = primPart.root;
     vrm = primPart.vrm;
