@@ -5020,6 +5020,42 @@ export async function loadAvatarFromRecord(
           }
         }
       }
+
+      // Apply the control's declared default state before outfit-layer conflict resolution.
+      // The serialized prefab may leave a target inactive because the avatar build process
+      // expects the animator/menu to apply defaultOn when the avatar loads.
+      const defaultValue = Math.max(0, Math.min(1, ctrl.defaultValue));
+      for (const target of resolvedTargets) {
+        const targetValue = ctrl.supportsSlider
+          ? THREE.MathUtils.lerp(target.offValue, target.onValue, defaultValue)
+          : defaultValue > 0.02
+            ? target.onValue
+            : target.offValue;
+        if (target.type === 'mesh') {
+          meshesById.get('mesh:' + target.targetName)?.forEach((mesh) => {
+            mesh.visible = targetValue > 0.5;
+          });
+        } else {
+          let bindings = blendshapesById.get('bs:' + target.targetName);
+          if (bindings && target.rendererName) {
+            const rendererMeshes = meshesById.get('mesh:' + target.rendererName) ?? [];
+            if (rendererMeshes.length > 0) {
+              const rendererObjects = new Set(rendererMeshes);
+              bindings = bindings.filter((binding) => rendererObjects.has(binding.mesh));
+            }
+          }
+          if (bindings && bindings.length > 0) {
+            bindings.forEach((binding) => {
+              if (binding.mesh.morphTargetInfluences) {
+                binding.mesh.morphTargetInfluences[binding.index] = targetValue;
+              }
+            });
+          } else if (!target.rendererName && vrm?.expressionManager) {
+            vrm.expressionManager.setValue(target.targetName, targetValue);
+          }
+        }
+      }
+
       pendingVrcControls.push({ ctrl, resolvedTargets });
     }
   }
