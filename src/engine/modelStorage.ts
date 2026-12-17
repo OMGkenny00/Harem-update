@@ -658,6 +658,7 @@ interface PrefabSummary {
     unsupportedControls: number;
     ignoredControls: number;
     menuRootsFound: number;
+    managedReferenceClassNames: Set<string>;
   };
   unityConstraints?: UnityPackageConstraints;
 }
@@ -745,6 +746,7 @@ function parseUnityPrefabs(
     unsupportedControls: 0,
     ignoredControls: 0,
     menuRootsFound: 0,
+    managedReferenceClassNames: new Set<string>(),
   };
   const jointSpecs: UnityJointConstraintSpec[] = [];
   const physBoneSpecByRoot = new Map<string, UnityPhysBoneConstraintSpec>();
@@ -1413,6 +1415,7 @@ function parseUnityPrefabs(
       });
       vrcFuryScan.scriptComponentsFound += vrcFuryResult.scriptComponentsFound;
       vrcFuryScan.managedReferenceComponentsFound += vrcFuryResult.managedReferenceComponentsFound;
+      vrcFuryResult.managedReferenceClassNames.forEach((name) => vrcFuryScan.managedReferenceClassNames.add(name));
       vrcFuryScan.toggleFeaturesFound += vrcFuryResult.toggleFeaturesFound;
       vrcFuryScan.controlsResolved += vrcFuryResult.controls.length;
       vrcFuryScan.unsupportedControls += vrcFuryResult.unsupportedControls;
@@ -2030,6 +2033,7 @@ async function extractMergedUnityPackage(
       unsupportedActionTypes: Object.fromEntries(unsupportedVrcActionTypeCounts),
       ignoredControls: prefabInfo.vrcFuryScan.ignoredControls,
       menuRootsFound: prefabInfo.vrcFuryScan.menuRootsFound,
+      managedReferenceClassNames: Array.from(prefabInfo.vrcFuryScan.managedReferenceClassNames).sort(),
       rootMenuGuidFound: Boolean(prefabInfo.rootMenuGuid),
     }
   );
