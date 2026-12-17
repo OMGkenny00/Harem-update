@@ -13,7 +13,8 @@
     "test:rig": "tsx tests/humanoidBoneNames.test.ts",
     "test:selection": "tsx tests/unityPackageAssetSelection.test.ts",
     "test:report": "tsx tests/unityPackageImportReport.test.ts",
-    "test": "npm run test:vrcfury && npm run test:rig && npm run test:selection && npm run test:report"
+    "test:fbx": "tsx tests/fbxSkinning.test.ts",
+    "test": "npm run test:vrcfury && npm run test:rig && npm run test:selection && npm run test:report && npm run test:fbx"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

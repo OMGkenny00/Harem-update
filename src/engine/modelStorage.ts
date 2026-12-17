@@ -10,6 +10,7 @@ import {
 } from './unityPackageAssetSelection';
 import { createUnityPackageImportReport } from './unityPackageImportReport';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import { normalizeFbxSkinning } from './fbxSkinning';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { TGALoader } from 'three/addons/loaders/TGALoader.js';
 import {
@@ -660,6 +661,7 @@ interface PrefabSummary {
     unsupportedControls: number;
     ignoredControls: number;
     menuRootsFound: number;
+    managedReferenceClassNames: Set<string>;
   };
   unityConstraints?: UnityPackageConstraints;
 }
@@ -747,6 +749,7 @@ function parseUnityPrefabs(
     unsupportedControls: 0,
     ignoredControls: 0,
     menuRootsFound: 0,
+    managedReferenceClassNames: new Set<string>(),
   };
   const jointSpecs: UnityJointConstraintSpec[] = [];
   const physBoneSpecByRoot = new Map<string, UnityPhysBoneConstraintSpec>();
@@ -1415,6 +1418,7 @@ function parseUnityPrefabs(
       });
       vrcFuryScan.scriptComponentsFound += vrcFuryResult.scriptComponentsFound;
       vrcFuryScan.managedReferenceComponentsFound += vrcFuryResult.managedReferenceComponentsFound;
+      vrcFuryResult.managedReferenceClassNames.forEach((name) => vrcFuryScan.managedReferenceClassNames.add(name));
       vrcFuryScan.toggleFeaturesFound += vrcFuryResult.toggleFeaturesFound;
       vrcFuryScan.controlsResolved += vrcFuryResult.controls.length;
       vrcFuryScan.unsupportedControls += vrcFuryResult.unsupportedControls;
@@ -2032,6 +2036,7 @@ async function extractMergedUnityPackage(
       unsupportedActionTypes: Object.fromEntries(unsupportedVrcActionTypeCounts),
       ignoredControls: prefabInfo.vrcFuryScan.ignoredControls,
       menuRootsFound: prefabInfo.vrcFuryScan.menuRootsFound,
+      managedReferenceClassNames: Array.from(prefabInfo.vrcFuryScan.managedReferenceClassNames).sort(),
       rootMenuGuidFound: Boolean(prefabInfo.rootMenuGuid),
     }
   );
@@ -2874,6 +2879,24 @@ async function parseSingleSubModel(
   if (format === 'fbx') {
     const loader = new FBXLoader(manager);
     const fbxGroup = loader.parse(data, '');
+    const skinningAudits = normalizeFbxSkinning(fbxGroup);
+    logDiagnostic(
+      skinningAudits.some((audit) =>
+        audit.invalidWeightCount > 0 ||
+        audit.invalidBoneIndexCount > 0 ||
+        audit.zeroWeightVertexCount > 0
+      ) ? 'warning' : 'info',
+      'model-rig',
+      'FBX skinning integrity normalization',
+      {
+        meshCount: skinningAudits.length,
+        normalizedVertexCount: skinningAudits.reduce((sum, audit) => sum + audit.normalizedVertexCount, 0),
+        invalidWeightCount: skinningAudits.reduce((sum, audit) => sum + audit.invalidWeightCount, 0),
+        invalidBoneIndexCount: skinningAudits.reduce((sum, audit) => sum + audit.invalidBoneIndexCount, 0),
+        zeroWeightVertexCount: skinningAudits.reduce((sum, audit) => sum + audit.zeroWeightVertexCount, 0),
+        meshes: skinningAudits.slice(0, 64),
+      }
+    );
     fbxGroup.updateMatrixWorld(true);
     if (isPrimary) {
       normalizePrimaryFbxScale(fbxGroup);
@@ -5395,6 +5418,8 @@ export async function loadAvatarFromRecord(
   let skinnedMeshesWithoutSkeleton = 0;
   let boneCount = 0;
   let materialSlotCount = 0;
+  let meshAuditTruncatedCount = 0;
+  const meshAudit: Array<Record<string, unknown>> = [];
   const seenBones = new Set<THREE.Bone>();
   innerRoot.traverse((obj) => {
     if (obj instanceof THREE.Bone) {
@@ -5402,7 +5427,8 @@ export async function loadAvatarFromRecord(
     }
     if (!(obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh)) return;
     meshCount++;
-    if (obj instanceof THREE.SkinnedMesh) {
+    const isSkinned = obj instanceof THREE.SkinnedMesh;
+    if (isSkinned) {
       skinnedMeshCount++;
       if (!obj.skeleton || obj.skeleton.bones.length === 0) {
         skinnedMeshesWithoutSkeleton++;
@@ -5410,6 +5436,24 @@ export async function loadAvatarFromRecord(
     }
     const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
     materialSlotCount += materials.filter(Boolean).length;
+    if (meshAudit.length < 64) {
+      const skinAudit = obj.userData.__fbxSkinningAudit as Record<string, unknown> | undefined;
+      meshAudit.push({
+        name: obj.name || '(unnamed mesh)',
+        objectType: isSkinned ? 'SkinnedMesh' : 'Mesh',
+        visible: obj.visible,
+        visibleInHierarchy: isHierarchyVisible(obj, innerRoot),
+        vertexCount: obj.geometry?.attributes?.position?.count ?? 0,
+        indexCount: obj.geometry?.index?.count ?? 0,
+        materialNames: materials.filter(Boolean).map((material) => material.name || '(unnamed material)'),
+        skeletonBoneCount: isSkinned ? obj.skeleton?.bones.length ?? 0 : 0,
+        hasSkinIndex: Boolean(obj.geometry?.getAttribute('skinIndex')),
+        hasSkinWeight: Boolean(obj.geometry?.getAttribute('skinWeight')),
+        skinningAudit: skinAudit ?? null,
+      });
+    } else {
+      meshAuditTruncatedCount++;
+    }
   });
   boneCount = seenBones.size;
   sceneRoot.updateMatrixWorld(true);
@@ -5420,12 +5464,49 @@ export async function loadAvatarFromRecord(
   const partialVrcToggleCount = toggles.filter(
     (item) => (item.unsupportedActions?.length ?? 0) > 0
   ).length;
-  const unresolvedMenuControlCount = (record.vrcControls ?? []).filter(
-    (control) => !toggles.some((item) => item.id === control.id)
-  ).length;
+  const unresolvedMenuControls = (record.vrcControls ?? [])
+    .filter((control) => !toggles.some((item) => item.id === control.id));
+  const unresolvedMenuControlCount = unresolvedMenuControls.length;
+  const toggleAudit = toggles.slice(0, 100).map((item) => ({
+    id: item.id,
+    label: item.label,
+    kind: item.kind,
+    category: item.category,
+    source: item.source ?? null,
+    folderHint: item.folderHint ?? null,
+    targetCount: item.vrcTargets?.length ?? 0,
+    targets: (item.vrcTargets ?? []).slice(0, 12).map((target) => ({
+      type: target.type,
+      targetName: target.targetName,
+      rendererName: target.rendererName ?? null,
+    })),
+    unsupportedActions: item.unsupportedActions ?? [],
+  }));
+  const unresolvedMenuControlAudit = unresolvedMenuControls.slice(0, 50).map((control) => ({
+    id: control.id,
+    label: control.label,
+    source: control.source ?? null,
+    folderHint: control.folderHint ?? null,
+    targetCount: control.targets.length,
+    targets: control.targets.slice(0, 12).map((target) => ({
+      type: target.type,
+      targetName: target.targetName,
+      rendererName: target.rendererName ?? null,
+    })),
+    unsupportedActions: control.unsupportedActions ?? [],
+  }));
+  const skinningIntegrityWarningCount = meshAudit.reduce((count, mesh) => {
+    const audit = mesh.skinningAudit as Record<string, unknown> | null;
+    if (!audit) return count;
+    return count +
+      Number(audit.invalidWeightCount ?? 0) +
+      Number(audit.invalidBoneIndexCount ?? 0) +
+      Number(audit.zeroWeightVertexCount ?? 0);
+  }, 0);
   const auditHasWarnings =
     (record.format === 'fbx' && skinnedMeshCount === 0) ||
     skinnedMeshesWithoutSkeleton > 0 ||
+    skinningIntegrityWarningCount > 0 ||
     partialVrcToggleCount > 0 ||
     unresolvedMenuControlCount > 0;
   logDiagnostic(
@@ -5443,6 +5524,9 @@ export async function loadAvatarFromRecord(
       skinnedMeshesWithoutSkeleton,
       boneCount,
       materialSlotCount,
+      meshAudit,
+      meshAuditTruncatedCount,
+      skinningIntegrityWarningCount,
       decodedTextureCount: allTextures.size,
       auxiliaryFileCount: auxKeys.length,
       visibleCharacterHeight: Number.isFinite(finalVisibleHeight)
@@ -5452,6 +5536,8 @@ export async function loadAvatarFromRecord(
       vrcFuryToggleCount: toggles.filter((item) => item.source === 'vrcfury').length,
       partialVrcToggleCount,
       unresolvedMenuControlCount,
+      unresolvedMenuControlAudit,
+      toggleAudit,
     }
   );
 
