@@ -170,6 +170,8 @@ export interface ModelToggleItem {
   value: number;
   supportsSlider: boolean;
   vrcTargets?: VrcActionTarget[];
+  /** Originating avatar control system, preserved for diagnostics and UI labelling. */
+  source?: 'vrchat-menu' | 'modular-avatar' | 'vrcfury';
   /** Imported VRChat/VRCFury/Modular Avatar menu folder path, when available. */
   folderHint?: string;
   /** Authored default value, used when resetting an avatar's imported controls. */
