@@ -2,6 +2,7 @@ import { VRM, VRMHumanBoneName } from '@pixiv/three-vrm';
 import * as CANNON from 'cannon-es';
 import * as THREE from 'three';
 import { logDiagnostic } from './diagnostics';
+import { getHumanoidBoneSide, normalizeHumanoidBoneLabel } from './humanoidBoneNames';
 import {
   CharacterPhysicsMode,
   GrabBehavior,
@@ -7052,81 +7053,170 @@ function extractMappedBones(root: THREE.Group, vrm: VRM | null): MappedBones {
   });
 
   const used = new Set<THREE.Object3D>();
+  const isDescendantOf = (
+    node: THREE.Object3D | null,
+    ancestor: THREE.Object3D | null
+  ): boolean => {
+    if (!node || !ancestor) return false;
+    let current: THREE.Object3D | null = node;
+    while (current) {
+      if (current === ancestor) return true;
+      current = current.parent;
+    }
+    return false;
+  };
+
   const findUniqueBone = (
     pattern: RegExp,
     exclude?: RegExp
   ): THREE.Object3D | null => {
     const match = allBones.find(
-      (b) => !used.has(b) && pattern.test(b.name) && (!exclude || !exclude.test(b.name))
+      (bone) =>
+        !used.has(bone) &&
+        pattern.test(bone.name) &&
+        (!exclude || !exclude.test(bone.name))
     );
     if (match) used.add(match);
     return match ?? null;
   };
 
-  const hips = findUniqueBone(/((?:mixamorig:|j_bip_c_|bip\d+[._\s-]*)?(?:hips|pelvis|腰|センター))\b/i, /twist|roll|helper/i);
-  const chest = findUniqueBone(/upper[._\s-]?chest|spine2|j_bip_c_chest|(?:\b胸\b)/i, /twist|roll|helper|breast|boob|oppai|chest[._-]?[lr]/i);
-  const spine = findUniqueBone(/(mixamorig:|j_bip_c_|bip\d+[._\s-]*)?(?:spine\b|上半身)/i, /spine2|upper|twist|roll|helper/i);
-  const neck = findUniqueBone(/(mixamorig:|j_bip_c_|bip\d+[._\s-]*)?(?:neck\b|首)/i, /twist|roll|helper/i);
-  const head = findUniqueBone(/(mixamorig:|j_bip_c_|bip\d+[._\s-]*)?(?:head\b|頭)/i, /headband|headset|top|end|twist|roll/i);
-  const leftEye = findUniqueBone(/(left.*eye|j_adj_l_eye|eye[._-]?l\b|左目)/i, /lash|brow|lid|highlight/i);
-  const rightEye = findUniqueBone(/(right.*eye|j_adj_r_eye|eye[._-]?r\b|右目)/i, /lash|brow|lid|highlight/i);
+  // Side-specific lookup is intentionally strict. Matching "arm" as a substring
+  // used to let Right_arm satisfy a left-arm query, because the old regex did not
+  // require a left/right token. The side token is now parsed before the anatomy.
+  const findSideBone = (
+    side: 'left' | 'right',
+    matches: (label: string) => boolean,
+    descendantOf?: THREE.Object3D | null
+  ): THREE.Object3D | null => {
+    const candidates = allBones.filter((bone) => {
+      if (used.has(bone) || getHumanoidBoneSide(bone.name) !== side) return false;
+      if (!matches(normalizeHumanoidBoneLabel(bone.name))) return false;
+      if (descendantOf && !isDescendantOf(bone, descendantOf)) return false;
+      return true;
+    });
 
-  const leftShoulder = findUniqueBone(
-    /(left.*(clavicle|shoulder)|(?:j_bip_l_)?(?:clavicle|shoulder)(?:[._-]?l)?\b|l[._-]?(?:clavicle|shoulder)|左肩)/i,
-    /upper|lower|arm|hand|twist|roll|helper/i
+    // Prefer the most semantically specific name if an exporter supplies both
+    // a generic arm node and a named upper-arm/forearm node.
+    candidates.sort((a, b) => {
+      const aLabel = normalizeHumanoidBoneLabel(a.name);
+      const bLabel = normalizeHumanoidBoneLabel(b.name);
+      const aSpecific = aLabel.length;
+      const bSpecific = bLabel.length;
+      return bSpecific - aSpecific;
+    });
+
+    const match = candidates[0] ?? null;
+    if (match) used.add(match);
+    return match;
+  };
+
+  const findSideAncestor = (
+    side: 'left' | 'right',
+    target: THREE.Object3D | null,
+    matches: (label: string) => boolean
+  ): THREE.Object3D | null => {
+    if (!target) return null;
+    const match = allBones.find((bone) =>
+      !used.has(bone) &&
+      getHumanoidBoneSide(bone.name) === side &&
+      matches(normalizeHumanoidBoneLabel(bone.name)) &&
+      isDescendantOf(target, bone)
+    );
+    if (match) used.add(match);
+    return match ?? null;
+  };
+
+  const hips = findUniqueBone(
+    /((?:mixamorig:|j_bip_c_|bip\d+[._\s-]*)?(?:hips|pelvis|腰|センター))\b/i,
+    /twist|roll|helper/i
   );
-  const leftLowerArm = findUniqueBone(
-    /(left.*(fore.?arm|lower.?arm|elbow)|(?:j_bip_l_)?(?:fore.?arm|lower.?arm)(?:[._-]?l)?\b|l[._-]?(?:fore.?arm|lower.?arm)|左ひじ|左腕下)/i,
-    /upper|shoulder|hand|wrist|twist|roll|helper/i
+  const chest = findUniqueBone(
+    /upper[._\s-]?chest|spine2|j_bip_c_chest|(?:\b胸\b)/i,
+    /twist|roll|helper|breast|boob|oppai|chest[._-]?[lr]/i
   );
-  const leftUpperArm = findUniqueBone(
-    /(left.*(upper.?arm|arm)|(?:j_bip_l_)?(?:upper.?arm|arm)(?:[._-]?l)?\b|l[._-]?(?:upper.?arm|arm)|左腕)/i,
-    /lower|fore.?arm|elbow|hand|wrist|twist|roll|helper/i
+  const spine = findUniqueBone(
+    /(mixamorig:|j_bip_c_|bip\d+[._\s-]*)?(?:spine\b|上半身)/i,
+    /spine2|upper|twist|roll|helper/i
   );
-  const leftHand = findUniqueBone(
-    /(left.*(hand|wrist)|(?:j_bip_l_)?(?:hand|wrist)(?:[._-]?l)?\b|l[._-]?(?:hand|wrist)|左手首)/i,
-    /finger|thumb|index|middle|ring|pinky|twist|roll|helper/i
+  const neck = findUniqueBone(
+    /(mixamorig:|j_bip_c_|bip\d+[._\s-]*)?(?:neck\b|首)/i,
+    /twist|roll|helper/i
   );
-  const rightShoulder = findUniqueBone(
-    /(right.*(clavicle|shoulder)|(?:j_bip_r_)?(?:clavicle|shoulder)(?:[._-]?r)?\b|r[._-]?(?:clavicle|shoulder)|右肩)/i,
-    /upper|lower|arm|hand|twist|roll|helper/i
-  );
-  const rightLowerArm = findUniqueBone(
-    /(right.*(fore.?arm|lower.?arm|elbow)|(?:j_bip_r_)?(?:fore.?arm|lower.?arm)(?:[._-]?r)?\b|r[._-]?(?:fore.?arm|lower.?arm)|右ひじ|右腕下)/i,
-    /upper|shoulder|hand|wrist|twist|roll|helper/i
-  );
-  const rightUpperArm = findUniqueBone(
-    /(right.*(upper.?arm|arm)|(?:j_bip_r_)?(?:upper.?arm|arm)(?:[._-]?r)?\b|r[._-]?(?:upper.?arm|arm)|右腕)/i,
-    /lower|fore.?arm|elbow|hand|wrist|twist|roll|helper/i
-  );
-  const rightHand = findUniqueBone(
-    /(right.*(hand|wrist)|(?:j_bip_r_)?(?:hand|wrist)(?:[._-]?r)?\b|r[._-]?(?:hand|wrist)|右手首)/i,
-    /finger|thumb|index|middle|ring|pinky|twist|roll|helper/i
+  const head = findUniqueBone(
+    /(mixamorig:|j_bip_c_|bip\d+[._\s-]*)?(?:head\b|頭)/i,
+    /headband|headset|top|end|twist|roll/i
   );
 
-  const leftLowerLeg = findUniqueBone(
-    /(left.*(lower.?leg|shin|calf|knee)|(?:j_bip_l_)?(?:lower.?leg|shin|calf)(?:[._-]?l)?\b|l[._-]?(?:lower.?leg|shin|calf)|左ひざ)/i,
-    /upper|up.?leg|thigh|foot|ankle|toe|twist|roll|helper/i
+  const leftEye = findSideBone('left', (label) => /^(?:eye|eyeball)$/.test(label));
+  const rightEye = findSideBone('right', (label) => /^(?:eye|eyeball)$/.test(label));
+
+  const leftUpperArm = findSideBone(
+    'left',
+    (label) => /^(?:upperarm|arm)$/.test(label) || /upperarm$/.test(label)
   );
-  const leftUpperLeg = findUniqueBone(
-    /(left.*(up.?leg|upper.?leg|thigh)|(?:j_bip_l_)?(?:up.?leg|upper.?leg|thigh)(?:[._-]?l)?\b|l[._-]?(?:up.?leg|upper.?leg|thigh)|左足)/i,
-    /lower|shin|calf|knee|foot|ankle|toe|twist|roll|helper/i
+  const rightUpperArm = findSideBone(
+    'right',
+    (label) => /^(?:upperarm|arm)$/.test(label) || /upperarm$/.test(label)
   );
-  const leftFoot = findUniqueBone(
-    /(left.*(foot|ankle)|(?:j_bip_l_)?(?:foot|ankle)(?:[._-]?l)?\b|l[._-]?(?:foot|ankle)|左足首)/i,
-    /toe|twist|roll|helper/i
+  const leftShoulder = findSideAncestor(
+    'left',
+    leftUpperArm,
+    (label) => /^(?:shoulder|clavicle)$/.test(label)
   );
-  const rightLowerLeg = findUniqueBone(
-    /(right.*(lower.?leg|shin|calf|knee)|(?:j_bip_r_)?(?:lower.?leg|shin|calf)(?:[._-]?r)?\b|r[._-]?(?:lower.?leg|shin|calf)|右ひざ)/i,
-    /upper|up.?leg|thigh|foot|ankle|toe|twist|roll|helper/i
+  const rightShoulder = findSideAncestor(
+    'right',
+    rightUpperArm,
+    (label) => /^(?:shoulder|clavicle)$/.test(label)
   );
-  const rightUpperLeg = findUniqueBone(
-    /(right.*(up.?leg|upper.?leg|thigh)|(?:j_bip_r_)?(?:up.?leg|upper.?leg|thigh)(?:[._-]?r)?\b|r[._-]?(?:up.?leg|upper.?leg|thigh)|右足)/i,
-    /lower|shin|calf|knee|foot|ankle|toe|twist|roll|helper/i
+
+  const leftLowerArm = findSideBone(
+    'left',
+    (label) => /^(?:lowerarm|forearm|elbow)$/.test(label),
+    leftUpperArm
   );
-  const rightFoot = findUniqueBone(
-    /(right.*(foot|ankle)|(?:j_bip_r_)?(?:foot|ankle)(?:[._-]?r)?\b|r[._-]?(?:foot|ankle)|右足首)/i,
-    /toe|twist|roll|helper/i
+  const rightLowerArm = findSideBone(
+    'right',
+    (label) => /^(?:lowerarm|forearm|elbow)$/.test(label),
+    rightUpperArm
+  );
+  const leftHand = findSideBone(
+    'left',
+    (label) => /^(?:hand|wrist)$/.test(label),
+    leftLowerArm
+  );
+  const rightHand = findSideBone(
+    'right',
+    (label) => /^(?:hand|wrist)$/.test(label),
+    rightLowerArm
+  );
+
+  const leftUpperLeg = findSideBone(
+    'left',
+    (label) => /^(?:upperleg|upleg|thigh|leg)$/.test(label)
+  );
+  const rightUpperLeg = findSideBone(
+    'right',
+    (label) => /^(?:upperleg|upleg|thigh|leg)$/.test(label)
+  );
+  const leftLowerLeg = findSideBone(
+    'left',
+    (label) => /^(?:lowerleg|shin|calf|knee)$/.test(label),
+    leftUpperLeg
+  );
+  const rightLowerLeg = findSideBone(
+    'right',
+    (label) => /^(?:lowerleg|shin|calf|knee)$/.test(label),
+    rightUpperLeg
+  );
+  const leftFoot = findSideBone(
+    'left',
+    (label) => /^(?:foot|ankle)$/.test(label),
+    leftLowerLeg
+  );
+  const rightFoot = findSideBone(
+    'right',
+    (label) => /^(?:foot|ankle)$/.test(label),
+    rightLowerLeg
   );
 
   return {
