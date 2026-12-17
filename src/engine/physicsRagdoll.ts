@@ -2879,9 +2879,8 @@ export class SanctuaryPhysicsWorld {
     const shapeData = inst.baseBodyShapes[partKey];
     if (!shapeData) return;
     const scaledRadius = shapeData.radius * inst.scale;
-    const supportGap = Math.max(0.012, 0.006 * inst.scale);
+    const supportGap = Math.max(0.003, 0.0025 * inst.scale);
     let requiredCenterY = scaledRadius + supportGap;
-    const queryY = Math.max(3.5, body.position.y + scaledRadius + 0.5);
 
     for (let si = 0; si < shapeData.offsets.length; si++) {
       const offset = shapeData.offsets[si];
@@ -2893,17 +2892,24 @@ export class SanctuaryPhysicsWorld {
       body.quaternion.vmult(_cannonShapeOffsetLocal, _cannonShapeOffsetWorld);
       const sphereWorldX = body.position.x + _cannonShapeOffsetWorld.x;
       const sphereWorldZ = body.position.z + _cannonShapeOffsetWorld.z;
-      const sphereBottomY =
-        body.position.y + _cannonShapeOffsetWorld.y - scaledRadius;
+      const sphereCenterY = body.position.y + _cannonShapeOffsetWorld.y;
+      const sphereBottomY = sphereCenterY - scaledRadius;
+      const sphereTopY = sphereCenterY + scaledRadius;
+
+      // Query from this capsule sphere's own top. A room-wide/high ray can
+      // incorrectly select a table that is nearby in XZ but far above the limb.
+      const queryY = sphereTopY + 0.015;
       const surfaceY = this.getSurfaceHeightUnder(
         sphereWorldX,
         queryY,
         sphereWorldZ
       );
 
-      // Don't pull a body through a tabletop or platform that is well above it.
       const surfacePenetration = surfaceY - sphereBottomY;
-      if (surfacePenetration > scaledRadius * 1.8 + 0.10) continue;
+      const maxSupportCaptureDepth = Math.max(0.035, scaledRadius * 1.25 + 0.025);
+      // Only correct genuine shallow penetration. Deeper surfaces are not this
+      // capsule's support plane; Cannon's environment collision handles contact.
+      if (surfacePenetration <= 0.001 || surfacePenetration > maxSupportCaptureDepth) continue;
 
       requiredCenterY = Math.max(
         requiredCenterY,
@@ -4596,7 +4602,12 @@ export class SanctuaryPhysicsWorld {
       { collisionFilterMask: COLLISION_GROUP_ENV, skipBackfaces: true },
       _rayHit
     );
-    let maxH = _rayHit.hasHit ? Math.max(0, _rayHit.hitPointWorld.y) : 0;
+    // raycastClosest starts slightly above the query point for reliability;
+    // discard hits that are actually above the queried capsule/surface level.
+    let maxH =
+      _rayHit.hasHit && _rayHit.hitPointWorld.y <= y + 0.05
+        ? Math.max(0, _rayHit.hitPointWorld.y)
+        : 0;
 
     // Also inspect OBB furniture/plane top faces directly so large beds/couches/tables never report 0 at edges
     for (let i = 0; i < this.allEnvBoxes.length; i++) {
