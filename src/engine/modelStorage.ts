@@ -2878,10 +2878,23 @@ async function parseSingleSubModel(
 ): Promise<{ root: THREE.Group; vrm: VRM | null; format: ImportedModelFormat }> {
   await yieldToMain();
   if (format === 'fbx') {
+    const parseStartedAt = performance.now();
     const loader = new FBXLoader(manager);
     const fbxParse = captureFbxLoaderWarnings(() => loader.parse(data, ''));
     const fbxGroup = fbxParse.value;
+    logDiagnostic('info', 'model-load-performance', 'FBX parser completed', {
+      isPrimary,
+      inputBytes: data.byteLength,
+      durationMs: Number((performance.now() - parseStartedAt).toFixed(2)),
+    });
+    const skinningStartedAt = performance.now();
     const skinningAudits = normalizeFbxSkinning(fbxGroup);
+    logDiagnostic('info', 'model-load-performance', 'FBX skinning audit completed', {
+      isPrimary,
+      meshCount: skinningAudits.length,
+      vertexCount: skinningAudits.reduce((sum, audit) => sum + audit.vertexCount, 0),
+      durationMs: Number((performance.now() - skinningStartedAt).toFixed(2)),
+    });
     logDiagnostic(
       fbxParse.truncatedInfluenceGeometryCount > 0 || skinningAudits.some((audit) =>
         audit.invalidWeightCount > 0 ||
@@ -4213,6 +4226,16 @@ export async function loadAvatarFromRecord(
   record: ImportedModelRecord,
   onProgress?: (msg: string, pct?: number) => void
 ): Promise<LoadedAvatarAsset> {
+  const loadStartedAt = performance.now();
+  const loadStage = (stage: string, startedAt: number, data: Record<string, unknown> = {}) => {
+    logDiagnostic('info', 'model-load-performance', 'Avatar load stage completed', {
+      modelId: record.id,
+      stage,
+      durationMs: Number((performance.now() - startedAt).toFixed(2)),
+      elapsedMs: Number((performance.now() - loadStartedAt).toFixed(2)),
+      ...data,
+    });
+  };
   const cleanupUrls: string[] = [];
   const auxBlobUrls = new Map<string, string>();
   const tgaLoader = new TGALoader();
@@ -4590,6 +4613,13 @@ export async function loadAvatarFromRecord(
     vrm = primary.vrm;
   }
 
+  loadStage('geometry-parsing-and-package-assembly', loadStartedAt, {
+    format: record.format,
+    primaryFormat,
+    packageAssetCount: packageModelAssets.length,
+    rootChildCount: innerRoot.children.length,
+  });
+  const texturePreparationStartedAt = performance.now();
   // Wait for async TextureLoader requests started by FBXLoader before inspecting/downscaling
   if (pendingLoads > 0) {
     await Promise.race([
@@ -4911,6 +4941,10 @@ export async function loadAvatarFromRecord(
     }
   }
 
+  loadStage('texture-and-material-preparation', texturePreparationStartedAt, {
+    decodedTextureCount: decodedTextures.size,
+    materialFixCount: materialFixes.length,
+  });
   cleanupUrls.forEach((u) => URL.revokeObjectURL(u));
   cleanupUrls.length = 0;
 
@@ -5544,6 +5578,15 @@ export async function loadAvatarFromRecord(
     }
   );
 
+  loadStage('avatar-finalization', texturePreparationStartedAt, {
+    decodedTextureCount: decodedTextures.size,
+  });
+  logDiagnostic('info', 'model-load-performance', 'Avatar asset load completed', {
+    modelId: record.id,
+    totalDurationMs: Number((performance.now() - loadStartedAt).toFixed(2)),
+    auxiliaryFileCount: auxKeys.length,
+    packageAssetCount: packageModelAssets.length,
+  });
   return {
     sceneRoot,
     vrm,
