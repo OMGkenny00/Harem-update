@@ -158,3 +158,33 @@ export function filterModelsByPrefabDependencies<
     usedDependencyGraph: true,
   };
 }
+
+
+/**
+ * Avoid parsing alternate body candidates when import-time metadata already
+ * identifies a strong package-matched primary. Attachments and legacy records
+ * remain on the normal parsing path so composition and fallback behavior are
+ * preserved.
+ */
+export function selectExtraModelsForRuntimeParsing<T extends { name: string; role?: string }>(
+  packageName: string,
+  primaryAssetName: string,
+  primaryRole: string | undefined,
+  extraModels: T[]
+): { parse: T[]; skippedBodyCandidates: T[] } {
+  const hasStrongPrimary =
+    primaryRole === 'body-candidate' &&
+    scorePackageAssetNameAffinity(packageName, primaryAssetName) >= 0.65;
+
+  if (!hasStrongPrimary) {
+    return { parse: extraModels.slice(), skippedBodyCandidates: [] };
+  }
+
+  const skippedBodyCandidates = extraModels.filter(
+    (model) => model.role === 'body-candidate'
+  );
+  return {
+    parse: extraModels.filter((model) => model.role !== 'body-candidate'),
+    skippedBodyCandidates,
+  };
+}
