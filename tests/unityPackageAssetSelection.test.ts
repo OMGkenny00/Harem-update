@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {
   filterModelsByPrefabDependencies,
   isLikelyAvatarBodyCandidate,
-  scorePackageAssetNameAffinity,
+  scorePackageAssetNameAffinity,\n  selectExtraModelsForRuntimeParsing,
 } from '../src/engine/unityPackageAssetSelection';
 
 const models = [
@@ -96,3 +96,44 @@ assert.equal(
 );
 
 console.log('UnityPackage prefab dependency and body-candidate selection tests passed.');
+
+
+// A package-matched, explicitly classified primary lets us skip only alternate
+// body candidates. Attachments still parse, and ambiguous/legacy records retain
+// the previous full parsing behavior.
+const runtimeParts = [
+  { name: 'MOTH optil', role: 'body-candidate' },
+  { name: 'Hair accessory', role: 'attachment' },
+  { name: 'Legacy unknown' },
+];
+const strongPrimaryParts = selectExtraModelsForRuntimeParsing(
+  'ARUNA QUEST FIX.unitypackage',
+  'aruna quest',
+  'body-candidate',
+  runtimeParts
+);
+assert.deepEqual(strongPrimaryParts.parse.map((part) => part.name), [
+  'Hair accessory',
+  'Legacy unknown',
+]);
+assert.deepEqual(
+  strongPrimaryParts.skippedBodyCandidates.map((part) => part.name),
+  ['MOTH optil']
+);
+
+const ambiguousPrimaryParts = selectExtraModelsForRuntimeParsing(
+  'ARUNA QUEST FIX.unitypackage',
+  'unrelated export',
+  'body-candidate',
+  runtimeParts
+);
+assert.deepEqual(ambiguousPrimaryParts.parse, runtimeParts);
+assert.deepEqual(ambiguousPrimaryParts.skippedBodyCandidates, []);
+
+const unclassifiedPrimaryParts = selectExtraModelsForRuntimeParsing(
+  'ARUNA QUEST FIX.unitypackage',
+  'aruna quest',
+  undefined,
+  runtimeParts
+);
+assert.deepEqual(unclassifiedPrimaryParts.parse, runtimeParts);
