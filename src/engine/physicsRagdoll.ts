@@ -1662,27 +1662,14 @@ export class SanctuaryPhysicsWorld {
       ['leftFoot', bones.leftFoot], ['rightUpperLeg', bones.rightUpperLeg],
       ['rightLowerLeg', bones.rightLowerLeg], ['rightFoot', bones.rightFoot],
     ];
-    const rigBoneAudit = rigBoneEntries.map(([role, bone]) => {
-      if (!bone) return { role, mapped: false };
-      const worldPos = bone.getWorldPosition(new THREE.Vector3());
-      const rootPos = worldPos.clone();
-      visualRoot.worldToLocal(rootPos);
-      const ancestors: string[] = [];
-      let parent = bone.parent;
-      while (parent && parent !== visualRoot && ancestors.length < 5) {
-        ancestors.push(parent.name || parent.type);
-        parent = parent.parent;
-      }
-      return {
-        role,
-        mapped: true,
-        name: bone.name,
-        type: bone.type,
-        parent: bone.parent?.name ?? null,
-        ancestors,
-        rootLocalPosition: rootPos.toArray().map((v) => Number(v.toFixed(4))),
-      };
-    });
+    // Keep spawn-time rig diagnostics compact: serializing the full imported bone
+    // inventory here duplicated hundreds of nodes on every spawn and added avoidable
+    // main-thread work on Quest.
+    const rigBoneAudit = rigBoneEntries.map(([role, bone]) => ({
+      role,
+      mapped: Boolean(bone),
+      ...(bone ? { name: bone.name, parent: bone.parent?.name ?? null } : {}),
+    }));
     const isDescendantOfBone = (node: THREE.Object3D | null, ancestor: THREE.Object3D | null) => {
       if (!node || !ancestor) return false;
       let cursor: THREE.Object3D | null = node;
@@ -1717,11 +1704,9 @@ export class SanctuaryPhysicsWorld {
       modelName: name,
       boneCount: rigBoneAudit.filter((entry) => entry.mapped).length,
       skeletonSelection: visualRoot.userData.__humanoidSkeletonSelection ?? null,
-      boneInventory: visualRoot.userData.__humanoidBoneInventory ?? null,
       warnings: rigWarnings,
       mappedBones: rigBoneAudit,
     });
-
     const restHipsLocalPos = bones.hips ? bones.hips.position.clone() : null;
     const restNeckLocalQuat = bones.neck ? bones.neck.quaternion.clone() : null;
     const restShoulderLocalQuatL = bones.leftShoulder ? bones.leftShoulder.quaternion.clone() : null;
@@ -2682,9 +2667,9 @@ export class SanctuaryPhysicsWorld {
     let skinnedMeshCount = 0;
     let softAttributeMeshCount = 0;
     let softAttributeVertexCount = 0;
-    let softWeightedMeshCount = 0;
-    let softWeightedVertexCount = 0;
-    const softWeightVertexCountsByChannel = { hair: 0, cloth: 0, breast: 0, glute: 0 };
+    // This is diagnostic-only metadata. Do not walk every soft-physics vertex
+    // during spawn; bakeAvatarSoftPhysics already processes the geometry when
+    // needed, and repeating a four-channel scan here stalls the Quest main thread.
     visualRoot.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh)) return;
       if (obj instanceof THREE.SkinnedMesh) skinnedMeshCount++;
@@ -2692,22 +2677,6 @@ export class SanctuaryPhysicsWorld {
       if (!softAttr) return;
       softAttributeMeshCount++;
       softAttributeVertexCount += softAttr.count;
-      let meshHasSoftWeights = false;
-      for (let vi = 0; vi < softAttr.count; vi++) {
-        const hairWeight = Math.abs(softAttr.getX(vi));
-        const clothWeight = Math.abs(softAttr.getY(vi));
-        const breastWeight = Math.abs(softAttr.getZ(vi));
-        const gluteWeight = Math.abs(softAttr.getW(vi));
-        if (hairWeight > 0.01) softWeightVertexCountsByChannel.hair++;
-        if (clothWeight > 0.01) softWeightVertexCountsByChannel.cloth++;
-        if (breastWeight > 0.01) softWeightVertexCountsByChannel.breast++;
-        if (gluteWeight > 0.01) softWeightVertexCountsByChannel.glute++;
-        if (hairWeight + clothWeight + breastWeight + gluteWeight > 0.02) {
-          softWeightedVertexCount++;
-          meshHasSoftWeights = true;
-        }
-      }
-      if (meshHasSoftWeights) softWeightedMeshCount++;
     });
     meshRoleMap.forEach((role) => {
       meshRoleCounts[role] = (meshRoleCounts[role] ?? 0) + 1;
@@ -2726,9 +2695,7 @@ export class SanctuaryPhysicsWorld {
       skinnedMeshCount,
       softAttributeMeshCount,
       softAttributeVertexCount,
-      softWeightedMeshCount,
-      softWeightedVertexCount,
-      softWeightVertexCountsByChannel,
+      softWeightStatistics: 'omitted-at-spawn-to-avoid-full-vertex-scan',
       softPhysicsBoneCount: clothBones.length,
       softPhysicsBoneCountsByKind: clothKindCounts,
       softPhysicsBones: clothBones.slice(0, 48).map((cb) => ({
