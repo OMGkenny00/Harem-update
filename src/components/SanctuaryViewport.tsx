@@ -33,6 +33,7 @@ import { createVrLeftHandMenu, VrLeftHandMenu } from '../engine/vrPanel';
 import { logDiagnostic } from '../engine/diagnostics';
 import {
   CharacterPhysicsMode,
+  ImportedModelRecord,
   ImportedModelSummary,
   ModelToggleItem,
   RoomState,
@@ -131,6 +132,7 @@ export const SanctuaryViewport = forwardRef<
   propsRef.current = props;
 
   const preparedCharactersRef = useRef<Map<string, PhysicsCharacterInstance>>(new Map());
+  const preparedModelRecordsRef = useRef<Map<string, ImportedModelRecord>>(new Map());
 
   const engineRef = useRef<{
     renderer: THREE.WebGLRenderer;
@@ -214,8 +216,11 @@ export const SanctuaryViewport = forwardRef<
     let spawnedInst: PhysicsCharacterInstance | null = null;
     try {
       let stageStartedAt = performance.now();
-      const record = await getStoredModel(modelId);
-      logSpawnStage('storage-record-lookup', stageStartedAt);
+      const cachedRecord = preparedModelRecordsRef.current.get(modelId);
+      const record = cachedRecord ?? await getStoredModel(modelId);
+      logSpawnStage(cachedRecord ? 'prepared-record-cache-lookup' : 'storage-record-lookup', stageStartedAt, {
+        cacheHit: Boolean(cachedRecord),
+      });
       if (!record) {
         propsRef.current.onErrorNotice('Model file not found in local library.');
         return;
@@ -422,6 +427,7 @@ export const SanctuaryViewport = forwardRef<
         eng.physics.removeCharacter(inst, eng.scene);
       });
       preparedCharactersRef.current.clear();
+      preparedModelRecordsRef.current.clear();
 
       onProgress?.('Initializing 3D environment & lighting...', 12);
       eng.ensureSceneEnvironment();
@@ -468,6 +474,7 @@ export const SanctuaryViewport = forwardRef<
         onProgress?.(`Preparing avatar ${index + 1} of ${uniqueModelIds.length}...`, pct);
         try {
           const record = await getStoredModel(modelId);
+          if (record) preparedModelRecordsRef.current.set(modelId, record);
           if (!record) {
             logDiagnostic('warning', 'avatar-preparation', 'Library model missing during pre-session preparation', { modelId });
             continue;
@@ -2123,6 +2130,7 @@ export const SanctuaryViewport = forwardRef<
       instances.forEach((inst) => physics.removeCharacter(inst, scene));
       preparedCharactersRef.current.forEach((inst) => physics.removeCharacter(inst, scene));
       preparedCharactersRef.current.clear();
+      preparedModelRecordsRef.current.clear();
       physics.clearXrRoomColliders(scene);
       highlightSprites.forEach((sp) => {
         scene.remove(sp);
