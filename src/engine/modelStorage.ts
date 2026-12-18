@@ -7,6 +7,7 @@ import {
   filterModelsByPrefabDependencies,
   isLikelyAvatarBodyCandidate,
   scorePackageAssetNameAffinity,
+  selectExtraModelsForRuntimeParsing,
 } from './unityPackageAssetSelection';
 import { createUnityPackageImportReport } from './unityPackageImportReport';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
@@ -4397,11 +4398,27 @@ export async function loadAvatarFromRecord(
     });
 
     const mergeableExtraModels = record.extraModels.filter((model) => model.role !== 'optional');
-    for (let i = 0; i < mergeableExtraModels.length; i++) {
-      const sub = mergeableExtraModels[i];
-      const pct = 20 + Math.round(((i + 1) / mergeableExtraModels.length) * 20);
+    const runtimeExtraSelection = selectExtraModelsForRuntimeParsing(
+      packageIdentity,
+      firstPartName,
+      record.primaryAssetRole,
+      mergeableExtraModels
+    );
+    const extraModelsToParse = runtimeExtraSelection.parse;
+    if (runtimeExtraSelection.skippedBodyCandidates.length > 0) {
+      logDiagnostic('info', 'model-load', 'Skipped alternate body candidates because the primary asset has strong import-time identity', {
+        modelId: record.id,
+        packageName: packageIdentity,
+        primaryAssetName: firstPartName,
+        skippedCandidates: runtimeExtraSelection.skippedBodyCandidates.map((model) => model.name),
+        retainedForParsing: extraModelsToParse.map((model) => ({ name: model.name, role: model.role ?? 'legacy-unclassified' })),
+      });
+    }
+    for (let i = 0; i < extraModelsToParse.length; i++) {
+      const sub = extraModelsToParse[i];
+      const pct = 20 + Math.round(((i + 1) / extraModelsToParse.length) * 20);
       onProgress?.(
-        `Parsing part ${i + 1}/${mergeableExtraModels.length}...`,
+        `Parsing part ${i + 1}/${extraModelsToParse.length}...`,
         pct
       );
       await maybeYield();
