@@ -34,6 +34,10 @@ let perfLastSample = 0;
 let perfLastWarning = 0;
 let previousFrameAt = 0;
 
+export function isUsableFrameInterval(frameMs: number, documentVisible: boolean): boolean {
+  return documentVisible && Number.isFinite(frameMs) && frameMs > 0 && frameMs <= 1000;
+}
+
 function resetPerformanceWindow(): void {
   previousFrameAt = 0;
   perfFrameCount = 0;
@@ -327,7 +331,7 @@ function startPerformanceSampler(): void {
       const frameMs = now - previousFrameAt;
       // Ignore long scheduling gaps (tab suspension, XR/browser transitions,
       // device sleep). They are lifecycle gaps, not rendered frame times.
-      if (Number.isFinite(frameMs) && frameMs > 0 && frameMs <= 1000) {
+      if (isUsableFrameInterval(frameMs, true)) {
         perfFrameCount++;
         perfFrameTotalMs += frameMs;
         perfFrameMaxMs = Math.max(perfFrameMaxMs, frameMs);
