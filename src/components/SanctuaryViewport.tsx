@@ -639,16 +639,25 @@ export const SanctuaryViewport = forwardRef<
           );
           setAvatarCelShaded(prepared.visualRoot, propsRef.current.room.celShaded);
           const rendererPrewarmStartedAt = performance.now();
-          const rendererPrewarm = prewarmAvatarRendererResources(
-            eng.renderer,
-            eng.scene,
-            prepared.visualRoot
-          );
-          logDiagnostic('info', 'avatar-preparation', 'Avatar renderer resources prewarmed', {
-            modelId,
-            ...rendererPrewarm,
-            totalPrewarmDurationMs: Number((performance.now() - rendererPrewarmStartedAt).toFixed(2)),
-          });
+          try {
+            const rendererPrewarm = prewarmAvatarRendererResources(
+              eng.renderer,
+              eng.scene,
+              prepared.visualRoot
+            );
+            logDiagnostic('info', 'avatar-preparation', 'Avatar renderer resources prewarmed', {
+              modelId,
+              ...rendererPrewarm,
+              totalPrewarmDurationMs: Number((performance.now() - rendererPrewarmStartedAt).toFixed(2)),
+            });
+          } catch (error) {
+            // A GPU warm-up failure must not discard the already prepared ragdoll.
+            logDiagnostic('warning', 'avatar-preparation', 'Avatar renderer prewarm failed; renderer will upload resources on demand', {
+              modelId,
+              durationMs: Number((performance.now() - rendererPrewarmStartedAt).toFixed(2)),
+              error,
+            });
+          }
           preparedCharactersRef.current.set(modelId, prepared);
           logDiagnostic('info', 'avatar-preparation', 'Dormant character physics prepared', {
             modelId,
