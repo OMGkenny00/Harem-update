@@ -4692,9 +4692,11 @@ export async function loadAvatarFromRecord(
 
   onProgress?.('Preparing textures...', 45);
   const materialInspectionStartedAt = performance.now();
+  let materialMeshCount = 0;
 
   innerRoot.traverse((obj) => {
     if (obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh) {
+      materialMeshCount++;
       let hasTransparentMat = false;
 
       // Optimize Quest 3 MorphTarget DataArrayTexture VRAM (cuts morph memory in half!)
@@ -4953,7 +4955,7 @@ export async function loadAvatarFromRecord(
   });
 
   loadStage('material-inspection-and-binding', materialInspectionStartedAt, {
-    meshCount: innerRoot.children.length,
+    meshCount: materialMeshCount,
     materialFixCount: materialFixes.length,
     attachedTextureCountBeforeDecode: allTextures.size,
   });
