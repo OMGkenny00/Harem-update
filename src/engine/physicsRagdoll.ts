@@ -2,7 +2,7 @@ import { VRM, VRMHumanBoneName } from '@pixiv/three-vrm';
 import * as CANNON from 'cannon-es';
 import * as THREE from 'three';
 import { logDiagnostic } from './diagnostics';
-import { getHumanoidBoneSide, normalizeHumanoidBoneLabel, selectBestHumanoidBoneCandidate, selectBestHumanoidSkeletonCandidate } from './humanoidBoneNames';
+import { getHumanoidBoneSide, normalizeHumanoidBoneLabel, selectBestHumanoidBoneCandidate } from './humanoidBoneNames';
 import {
   CharacterPhysicsMode,
   GrabBehavior,
@@ -7046,108 +7046,54 @@ function extractMappedBones(root: THREE.Group, vrm: VRM | null): MappedBones {
     };
   }
 
+  // Do not select one SkinnedMesh's skeleton as the sole source of humanoid
+  // bones. Combined UnityPackages can contain meshes bound to distinct but
+  // related skeleton objects; choosing only one leaves other meshes un-driven.
+  // Discover the complete scene hierarchy, then use structural matching below
+  // to resolve duplicate anatomical names safely.
+  const allBones: THREE.Object3D[] = [];
   const skinnedMeshes: THREE.SkinnedMesh[] = [];
+  const skeletonSignatures = new Set<string>();
   root.traverse((obj) => {
+    if ((obj as THREE.Bone).isBone || obj.type === 'Bone') {
+      allBones.push(obj);
+    }
     if (obj instanceof THREE.SkinnedMesh && obj.skeleton?.bones?.length) {
       skinnedMeshes.push(obj);
+      const signature = obj.skeleton.bones
+        .map((bone) => (bone.name || '') + '>' + (bone.parent?.name || ''))
+        .sort()
+        .join('|');
+      skeletonSignatures.add(signature);
     }
   });
 
-  const countMappedRoles = (bones: THREE.Object3D[]): number => {
-    const roles = new Set<string>();
-    for (const bone of bones) {
-      const label = normalizeHumanoidBoneLabel(bone.name);
-      const side = getHumanoidBoneSide(bone.name);
-      if (/^(?:hips|pelvis)$/.test(label)) roles.add('hips');
-      if (/^(?:spine|upperbody)$/.test(label) || /spine/.test(label)) roles.add('spine');
-      if (/^(?:chest|upperchest)$/.test(label) || /chest/.test(label)) roles.add('chest');
-      if (/^neck$/.test(label)) roles.add('neck');
-      if (/^head$/.test(label)) roles.add('head');
-      if (!side) continue;
-      if (/^(?:shoulder|clavicle)$/.test(label)) roles.add(side + 'Shoulder');
-      if (/^(?:upperarm|arm)$/.test(label) || /upperarm$/.test(label)) roles.add(side + 'UpperArm');
-      if (/^(?:lowerarm|forearm|elbow)$/.test(label)) roles.add(side + 'LowerArm');
-      if (/^(?:hand|wrist)$/.test(label)) roles.add(side + 'Hand');
-      if (/^(?:upperleg|upleg|thigh|leg)$/.test(label)) roles.add(side + 'UpperLeg');
-      if (/^(?:lowerleg|shin|calf|knee)$/.test(label)) roles.add(side + 'LowerLeg');
-      if (/^(?:foot|ankle)$/.test(label)) roles.add(side + 'Foot');
-    }
-    return roles.size;
-  };
-
-  const skeletonCandidates = new Map<string, {
-    mesh: THREE.SkinnedMesh;
-    bones: THREE.Object3D[];
-    mappedRoleCount: number;
-    isBodyMesh: boolean;
-    vertexCount: number;
-    boneCount: number;
-    signature: string;
-  }>();
-
-  for (const mesh of skinnedMeshes) {
-    const bones = mesh.skeleton.bones.filter(
-      (bone) => (bone as THREE.Bone).isBone || bone.type === 'Bone'
-    );
-    if (bones.length === 0) continue;
-    // Several FBX SkinnedMeshes commonly serialize identical copies of one rig.
-    // Collapse equivalent name/parent hierarchies before ranking candidate rigs.
-    const signature = bones
-      .map((bone) => (bone.name || '') + '>' + (bone.parent?.name || ''))
-      .sort()
-      .join('|');
-    const isBodyMesh =
-      /(?:body|skin|base|avatar|main)/i.test(mesh.name || '') &&
-      !/(?:cloth|outfit|hair|shirt|skirt|shoe|accessory|acc_)/i.test(mesh.name || '');
-    const candidate = {
-      mesh,
-      bones,
-      mappedRoleCount: countMappedRoles(bones),
-      isBodyMesh,
-      vertexCount: mesh.geometry?.attributes?.position?.count ?? 0,
-      boneCount: bones.length,
-      signature,
-    };
-    const existing = skeletonCandidates.get(signature);
-    if (
-      !existing ||
-      Number(candidate.isBodyMesh) > Number(existing.isBodyMesh) ||
-      (candidate.isBodyMesh === existing.isBodyMesh && candidate.vertexCount > existing.vertexCount)
-    ) {
-      skeletonCandidates.set(signature, candidate);
-    }
-  }
-
-  const uniqueSkeletonCandidates = Array.from(skeletonCandidates.values());
-  const selectedSkeleton = selectBestHumanoidSkeletonCandidate(
-    uniqueSkeletonCandidates.map((candidate) => ({
-      value: candidate,
-      mappedRoleCount: candidate.mappedRoleCount,
-      isBodyMesh: candidate.isBodyMesh,
-      vertexCount: candidate.vertexCount,
-      boneCount: candidate.boneCount,
-      stableKey: candidate.signature,
-    }))
-  );
-
-  const allBones: THREE.Object3D[] = selectedSkeleton
-    ? selectedSkeleton.bones
-    : [];
-  if (allBones.length === 0) {
-    root.traverse((obj) => {
-      if ((obj as THREE.Bone).isBone || obj.type === 'Bone') {
-        allBones.push(obj);
-      }
-    });
+  const mappedRoleNames = new Set<string>();
+  for (const bone of allBones) {
+    const label = normalizeHumanoidBoneLabel(bone.name);
+    const side = getHumanoidBoneSide(bone.name);
+    if (/^(?:hips|pelvis)$/.test(label)) mappedRoleNames.add('hips');
+    if (/^(?:spine|upperbody)$/.test(label) || /spine/.test(label)) mappedRoleNames.add('spine');
+    if (/^(?:chest|upperchest)$/.test(label) || /chest/.test(label)) mappedRoleNames.add('chest');
+    if (/^neck$/.test(label)) mappedRoleNames.add('neck');
+    if (/^head$/.test(label)) mappedRoleNames.add('head');
+    if (!side) continue;
+    if (/^(?:shoulder|clavicle)$/.test(label)) mappedRoleNames.add(side + 'Shoulder');
+    if (/^(?:upperarm|arm)$/.test(label) || /upperarm$/.test(label)) mappedRoleNames.add(side + 'UpperArm');
+    if (/^(?:lowerarm|forearm|elbow)$/.test(label)) mappedRoleNames.add(side + 'LowerArm');
+    if (/^(?:hand|wrist)$/.test(label)) mappedRoleNames.add(side + 'Hand');
+    if (/^(?:upperleg|upleg|thigh|leg)$/.test(label)) mappedRoleNames.add(side + 'UpperLeg');
+    if (/^(?:lowerleg|shin|calf|knee)$/.test(label)) mappedRoleNames.add(side + 'LowerLeg');
+    if (/^(?:foot|ankle)$/.test(label)) mappedRoleNames.add(side + 'Foot');
   }
 
   root.userData.__humanoidSkeletonSelection = {
-    strategy: selectedSkeleton ? 'best-skinned-mesh-skeleton' : 'scene-bone-fallback',
-    selectedMeshName: selectedSkeleton?.mesh.name || null,
+    strategy: 'scene-wide-structural-mapping',
+    selectedMeshName: null,
     candidateMeshCount: skinnedMeshes.length,
-    uniqueSkeletonCandidateCount: uniqueSkeletonCandidates.length,
+    uniqueSkeletonCandidateCount: skeletonSignatures.size,
     selectedBoneCount: allBones.length,
-    selectedMappedRoleCount: selectedSkeleton?.mappedRoleCount ?? countMappedRoles(allBones),
+    selectedMappedRoleCount: mappedRoleNames.size,
   };
 
   const used = new Set<THREE.Object3D>();
