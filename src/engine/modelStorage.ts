@@ -4637,6 +4637,7 @@ export async function loadAvatarFromRecord(
     rootChildCount: innerRoot.children.length,
   });
   const texturePreparationStartedAt = performance.now();
+  const textureLoaderWaitStartedAt = performance.now();
   // Wait for async TextureLoader requests started by FBXLoader before inspecting/downscaling
   if (pendingLoads > 0) {
     await Promise.race([
@@ -4646,6 +4647,10 @@ export async function loadAvatarFromRecord(
       new Promise<void>((res) => setTimeout(res, 750)),
     ]);
   }
+
+  loadStage('texture-loader-settle', textureLoaderWaitStartedAt, {
+    pendingLoadsAtWaitStart: pendingLoads,
+  });
 
   const flipYForModel = primaryFormat === 'fbx';
   const inflightTexDecodes = new Map<string, Promise<THREE.Texture | null>>();
@@ -4686,6 +4691,7 @@ export async function loadAvatarFromRecord(
   const allTextures = new Set<THREE.Texture>();
 
   onProgress?.('Preparing textures...', 45);
+  const materialInspectionStartedAt = performance.now();
 
   innerRoot.traverse((obj) => {
     if (obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh) {
@@ -4946,6 +4952,13 @@ export async function loadAvatarFromRecord(
     }
   });
 
+  loadStage('material-inspection-and-binding', materialInspectionStartedAt, {
+    meshCount: innerRoot.children.length,
+    materialFixCount: materialFixes.length,
+    attachedTextureCountBeforeDecode: allTextures.size,
+  });
+
+  const textureDecodeStartedAt = performance.now();
   if (materialFixes.length > 0) {
     for (let i = 0; i < materialFixes.length; i += 10) {
       const done = Math.min(i + 10, materialFixes.length);
@@ -4958,13 +4971,35 @@ export async function loadAvatarFromRecord(
     }
   }
 
-  loadStage('texture-and-material-preparation', texturePreparationStartedAt, {
+  loadStage('texture-decoding', textureDecodeStartedAt, {
     decodedTextureCount: decodedTextures.size,
     materialFixCount: materialFixes.length,
+  });
+
+  const textureDimensionSamples = Array.from(allTextures).map((texture) => {
+    const image = texture.image as
+      | { width?: number; height?: number; naturalWidth?: number; naturalHeight?: number; videoWidth?: number; videoHeight?: number }
+      | undefined;
+    const width = Number(image?.width ?? image?.naturalWidth ?? image?.videoWidth ?? 0);
+    const height = Number(image?.height ?? image?.naturalHeight ?? image?.videoHeight ?? 0);
+    return { width, height, pixels: width * height };
+  }).filter((sample) => sample.width > 0 && sample.height > 0);
+  const largestTextureDimensions = textureDimensionSamples
+    .slice()
+    .sort((a, b) => b.pixels - a.pixels)
+    .slice(0, 8);
+  loadStage('texture-and-material-preparation', texturePreparationStartedAt, {
+    decodedTextureCount: decodedTextures.size,
+    attachedTextureCount: allTextures.size,
+    materialFixCount: materialFixes.length,
+    textureDimensionSampleCount: textureDimensionSamples.length,
+    totalTexturePixels: textureDimensionSamples.reduce((sum, sample) => sum + sample.pixels, 0),
+    largestTextureDimensions,
   });
   cleanupUrls.forEach((u) => URL.revokeObjectURL(u));
   cleanupUrls.length = 0;
 
+  const avatarFinalizationStartedAt = performance.now();
   // Attach any primary-model rigid meshes sibling to Armature onto head/hips so they never detach during ragdoll
   const primHeadNode =
     findLandmarkBone(innerRoot, /^(mixamorig:)?head$/i, /twist|roll|helper|target|offset/i) ??
@@ -5595,8 +5630,11 @@ export async function loadAvatarFromRecord(
     }
   );
 
-  loadStage('avatar-finalization', texturePreparationStartedAt, {
+  loadStage('avatar-finalization', avatarFinalizationStartedAt, {
     decodedTextureCount: decodedTextures.size,
+    meshCount,
+    skinnedMeshCount,
+    toggleCount: toggles.length,
   });
   logDiagnostic('info', 'model-load-performance', 'Avatar asset load completed', {
     modelId: record.id,
