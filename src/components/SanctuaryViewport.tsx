@@ -287,20 +287,56 @@ export const SanctuaryViewport = forwardRef<
 
       stageStartedAt = performance.now();
       let shaderCompileFailed = false;
+      let shaderCompileMode: 'parallel' | 'frame-batched' | 'skipped' = 'skipped';
+      let shaderCompileMeshCount = 0;
       if (typeof eng.renderer.compileAsync === 'function' && !eng.isSoftwareGl) {
         const activeCam = eng.renderer.xr.isPresenting
           ? eng.renderer.xr.getCamera()
           : eng.camera;
-        await eng.renderer
-          .compileAsync(inst.visualRoot, activeCam, eng.scene)
-          .catch((error) => {
-            shaderCompileFailed = true;
-            console.warn('[SanctuaryViewport] Avatar shader compilation failed; continuing with runtime compilation.', error);
+        const gl = eng.renderer.getContext();
+        const supportsParallelCompile = Boolean(
+          gl.getExtension('KHR_parallel_shader_compile')
+        );
+
+        if (supportsParallelCompile) {
+          shaderCompileMode = 'parallel';
+          await eng.renderer
+            .compileAsync(inst.visualRoot, activeCam, eng.scene)
+            .catch((error) => {
+              shaderCompileFailed = true;
+              console.warn('[SanctuaryViewport] Avatar shader compilation failed; continuing with runtime compilation.', error);
+            });
+        } else {
+          // Quest 3 currently reports no KHR_parallel_shader_compile support.
+          // A single compileAsync(root) therefore still compiles every material
+          // on the main thread in one large task. Compile one renderable mesh at
+          // a time and yield between meshes so the menu/XR loop can keep running.
+          const renderableMeshes: THREE.Mesh[] = [];
+          inst.visualRoot.traverse((obj) => {
+            if (obj instanceof THREE.Mesh && obj.visible && obj.material) {
+              renderableMeshes.push(obj);
+            }
           });
+          shaderCompileMeshCount = renderableMeshes.length;
+          shaderCompileMode = 'frame-batched';
+          for (const mesh of renderableMeshes) {
+            try {
+              await eng.renderer.compileAsync(mesh, activeCam, eng.scene);
+            } catch (error) {
+              shaderCompileFailed = true;
+              console.warn('[SanctuaryViewport] Avatar mesh shader compilation failed; continuing with runtime compilation.', error);
+            }
+            await new Promise<void>((resolve) => {
+              requestAnimationFrame(() => resolve());
+            });
+          }
+        }
       }
       logSpawnStage('avatar-shader-compilation', stageStartedAt, {
-        skipped: typeof eng.renderer.compileAsync !== 'function' || eng.isSoftwareGl,
+        skipped: shaderCompileMode === 'skipped',
         failed: shaderCompileFailed,
+        mode: shaderCompileMode,
+        meshCount: shaderCompileMeshCount,
         rendererGeometries: eng.renderer.info.memory.geometries,
         rendererTextures: eng.renderer.info.memory.textures,
         rendererPrograms: eng.renderer.info.programs?.length ?? null,
