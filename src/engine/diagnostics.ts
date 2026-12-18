@@ -34,6 +34,14 @@ let perfLastSample = 0;
 let perfLastWarning = 0;
 let previousFrameAt = 0;
 
+function resetPerformanceWindow(): void {
+  previousFrameAt = 0;
+  perfFrameCount = 0;
+  perfFrameTotalMs = 0;
+  perfFrameMaxMs = 0;
+  perfLastSample = 0;
+}
+
 function makeSessionId(): string {
   const randomPart =
     typeof crypto !== 'undefined' && 'randomUUID' in crypto
@@ -276,11 +284,19 @@ function installGlobalErrorHooks(): void {
     logDiagnostic('info', 'lifecycle', 'Document visibility changed', {
       state: document.visibilityState,
     });
+    // Never carry a frame interval across a hidden/visible transition. Browsers
+    // suspend requestAnimationFrame while backgrounded, so that gap is not FPS.
+    resetPerformanceWindow();
     void flushDiagnostics();
   });
   window.addEventListener('pagehide', () => {
     logDiagnostic('info', 'lifecycle', 'Page is being hidden or unloaded');
+    resetPerformanceWindow();
     void flushDiagnostics();
+  });
+  window.addEventListener('pageshow', () => {
+    // A page restored from the back-forward cache starts a fresh sample window.
+    resetPerformanceWindow();
   });
 }
 
@@ -302,11 +318,20 @@ function installConsoleHooks(): void {
 function startPerformanceSampler(): void {
   if (typeof requestAnimationFrame !== 'function') return;
   const sample = (now: number) => {
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+      resetPerformanceWindow();
+      requestAnimationFrame(sample);
+      return;
+    }
     if (previousFrameAt > 0) {
       const frameMs = now - previousFrameAt;
-      perfFrameCount++;
-      perfFrameTotalMs += frameMs;
-      perfFrameMaxMs = Math.max(perfFrameMaxMs, frameMs);
+      // Ignore long scheduling gaps (tab suspension, XR/browser transitions,
+      // device sleep). They are lifecycle gaps, not rendered frame times.
+      if (Number.isFinite(frameMs) && frameMs > 0 && frameMs <= 1000) {
+        perfFrameCount++;
+        perfFrameTotalMs += frameMs;
+        perfFrameMaxMs = Math.max(perfFrameMaxMs, frameMs);
+      }
     }
     previousFrameAt = now;
     if (perfLastSample === 0) perfLastSample = now;
