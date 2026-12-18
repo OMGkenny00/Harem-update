@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import {
   filterModelsByPrefabDependencies,
   isLikelyAvatarBodyCandidate,
-  scorePackageAssetNameAffinity,\n  selectExtraModelsForRuntimeParsing,
+  scorePackageAssetNameAffinity,
+  selectExtraModelsForRuntimeParsing,
 } from '../src/engine/unityPackageAssetSelection';
 
 const models = [
