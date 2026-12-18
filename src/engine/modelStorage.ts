@@ -6,7 +6,8 @@ import { normalizeExclusiveToggleGroups, parseVrcFuryToggleComponents } from './
 import {
   filterModelsByPrefabDependencies,
   isLikelyAvatarBodyCandidate,
-  scorePackageAssetNameAffinity,\n  selectExtraModelsForRuntimeParsing,
+  scorePackageAssetNameAffinity,
+  selectExtraModelsForRuntimeParsing,
 } from './unityPackageAssetSelection';
 import { createUnityPackageImportReport } from './unityPackageImportReport';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
