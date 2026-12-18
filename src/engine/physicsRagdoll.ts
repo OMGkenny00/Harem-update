@@ -2953,6 +2953,93 @@ export class SanctuaryPhysicsWorld {
     return inst;
   }
 
+  /**
+   * Build the complete character (rig, ragdoll bodies, constraints and interaction
+   * meshes) during the loading screen, then detach its physics from the live world.
+   * The hidden instance is not passed to the simulation loop until activated.
+   */
+  public prepareCharacter(
+    modelId: string,
+    name: string,
+    asset: LoadedAvatarAsset,
+    isFromPool: boolean,
+    stagingPos: THREE.Vector3,
+    theme: RoomTheme,
+    scene: THREE.Scene
+  ): PhysicsCharacterInstance {
+    const inst = this.spawnCharacter(
+      modelId, name, asset, isFromPool, stagingPos, theme, scene
+    );
+    if (inst.constraintsAttached) {
+      inst.constraints.forEach((constraint) => this.world.removeConstraint(constraint));
+      inst.constraintsAttached = false;
+    }
+    ALL_PART_KEYS.forEach((key) => {
+      const body = inst.bodies[key];
+      this.world.removeBody(body);
+      body.velocity.set(0, 0, 0);
+      body.angularVelocity.set(0, 0, 0);
+      body.sleep();
+    });
+    inst.visualRoot.visible = false;
+    inst.colliderProxyGroup.visible = false;
+    inst.moveRingGroup.visible = false;
+    inst.contactShadow.visible = false;
+    return inst;
+  }
+
+  /**
+   * Attach a previously prepared character without rebuilding any physics objects.
+   * All expensive construction has already happened before the user enters XR.
+   */
+  public activatePreparedCharacter(
+    inst: PhysicsCharacterInstance,
+    desiredPos: THREE.Vector3,
+    theme: RoomTheme
+  ): void {
+    this.currentTheme = theme;
+    const target = this.clampToRoomScale(desiredPos.clone(), theme);
+    const pelvis = inst.bodies.pelvis.position;
+    const dx = target.x - pelvis.x;
+    const dy = target.y - pelvis.y;
+    const dz = target.z - pelvis.z;
+
+    ALL_PART_KEYS.forEach((key) => {
+      const body = inst.bodies[key];
+      body.position.x += dx;
+      body.position.y += dy;
+      body.position.z += dz;
+      body.previousPosition.copy(body.position);
+      body.interpolatedPosition.copy(body.position);
+      body.aabbNeedsUpdate = true;
+      body.velocity.set(0, 0, 0);
+      body.angularVelocity.set(0, 0, 0);
+      body.wakeUp();
+      this.world.addBody(body);
+    });
+
+    inst.visualRoot.position.x += dx;
+    inst.visualRoot.position.y += dy;
+    inst.visualRoot.position.z += dz;
+    inst.moveRingGroup.position.x += dx;
+    inst.moveRingGroup.position.y += dy;
+    inst.moveRingGroup.position.z += dz;
+    inst.contactShadow.position.x += dx;
+    inst.contactShadow.position.y += dy;
+    inst.contactShadow.position.z += dz;
+
+    if (!inst.constraintsAttached) {
+      inst.constraints.forEach((constraint) => this.world.addConstraint(constraint));
+      inst.constraintsAttached = true;
+    }
+
+    inst.visualRoot.visible = true;
+    inst.colliderProxyGroup.visible = true;
+    inst.moveRingGroup.visible = true;
+    inst.contactShadow.visible = true;
+    inst.visualRoot.updateMatrixWorld(true);
+  }
+
   private applySleepCollapseRelaxation(inst: PhysicsCharacterInstance): void {
     // Pure gravity settle with zero artificial angular/linear impulses so the body never moves on its own
     ALL_PART_KEYS.forEach((k) => {
