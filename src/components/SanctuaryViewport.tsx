@@ -369,7 +369,7 @@ export const SanctuaryViewport = forwardRef<
         modelId,
         totalDurationMs: Number((performance.now() - spawnStartedAt).toFixed(2)),
         isFromPool: inst.isFromPool,
-        usedPreparedCharacter: preparedCharactersRef.current.has(modelId) === false,
+        usedPreparedCharacter: Boolean(prepared),
         spawnedCharacterCount: eng.instances.length,
         rendererGeometries: eng.renderer.info.memory.geometries,
         rendererTextures: eng.renderer.info.memory.textures,
