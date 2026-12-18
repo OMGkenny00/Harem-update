@@ -368,7 +368,8 @@ export const SanctuaryViewport = forwardRef<
       logDiagnostic('info', 'spawn-performance', 'Avatar spawn completed', {
         modelId,
         totalDurationMs: Number((performance.now() - spawnStartedAt).toFixed(2)),
-        isFromPool,
+        isFromPool: inst.isFromPool,
+        usedPreparedCharacter: preparedCharactersRef.current.has(modelId) === false,
         spawnedCharacterCount: eng.instances.length,
         rendererGeometries: eng.renderer.info.memory.geometries,
         rendererTextures: eng.renderer.info.memory.textures,
