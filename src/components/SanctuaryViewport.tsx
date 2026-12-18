@@ -12,7 +12,6 @@ import {
   acquireAvatarAssetForSpawn,
   applyToggleItemValueToScene,
   getStoredModel,
-  preloadModelById,
   resetPooledAvatarToggles,
   saveModelTogglePreset,
   setAvatarCelShaded,
@@ -185,78 +184,6 @@ export const SanctuaryViewport = forwardRef<
     }
   }, [props.library, props.room]);
 
-  const prewarmModelInternal = async (
-    modelId: string,
-    isAr: boolean,
-    onProgress?: (msg: string, pct?: number) => void
-  ) => {
-    const eng = engineRef.current;
-    if (!eng) return;
-    const asset = await preloadModelById(modelId, onProgress);
-
-    onProgress?.('Uploading textures to GPU...', 86);
-    // 1) Upload decoded textures to WebGL VRAM using time-sliced yields (no 4ms timer stalls)
-    let lastSlice = performance.now();
-    for (let i = 0; i < asset.textures.length; i++) {
-      eng.renderer.initTexture(asset.textures[i]);
-      if (performance.now() - lastSlice >= 14) {
-        await new Promise((r) => setTimeout(r, 0));
-        lastSlice = performance.now();
-      }
-    }
-
-    // 2) Pre-compile shaders ONCE for the selected session mode (VR with fog OR MR without fog)
-    onProgress?.('Compiling shaders...', 94);
-    if (typeof eng.renderer.compileAsync === 'function' && !eng.isSoftwareGl) {
-      const savedFog = eng.scene.fog;
-      if (isAr) {
-        eng.scene.fog = null;
-      }
-      await eng.renderer
-        .compileAsync(asset.sceneRoot, eng.camera, eng.scene)
-        .catch(() => {});
-      eng.scene.fog = savedFog;
-    }
-
-    // 3) Render 1 tiny offscreen warmup frame so WebGL2 allocates VBOs & DataArrayTextures BEFORE XR
-    if (!eng.isSoftwareGl && eng.xrMode === 'none') {
-      const warmupRt = new THREE.WebGLRenderTarget(32, 32);
-      const prevTarget = eng.renderer.getRenderTarget();
-      const prevParent = asset.sceneRoot.parent;
-      const savedPos = asset.sceneRoot.position.clone();
-      const savedScale = asset.sceneRoot.scale.clone();
-
-      const culledOverrides: THREE.Object3D[] = [];
-      asset.sceneRoot.traverse((obj) => {
-        if ((obj as THREE.Mesh).isMesh && obj.frustumCulled) {
-          culledOverrides.push(obj);
-          obj.frustumCulled = false;
-        }
-      });
-
-      asset.sceneRoot.position.set(0, -1.2, -1.8);
-      asset.sceneRoot.scale.setScalar(0.001);
-      eng.scene.add(asset.sceneRoot);
-      try {
-        eng.renderer.setRenderTarget(warmupRt);
-        eng.renderer.render(eng.scene, eng.camera);
-      } catch {
-        // Ignore if WebGL context busy
-      } finally {
-        eng.renderer.setRenderTarget(prevTarget);
-        eng.scene.remove(asset.sceneRoot);
-        if (prevParent) prevParent.add(asset.sceneRoot);
-        asset.sceneRoot.position.copy(savedPos);
-        asset.sceneRoot.scale.copy(savedScale);
-        culledOverrides.forEach((o) => {
-          o.frustumCulled = true;
-        });
-        warmupRt.dispose();
-      }
-    }
-    onProgress?.('Ready', 100);
-  };
-
   const spawnModelInternal = async (
     modelId: string,
     spawnOptions?: {
@@ -384,8 +311,9 @@ export const SanctuaryViewport = forwardRef<
       const eng = engineRef.current;
       if (!eng) return false;
       const isAr = mode === 'ar';
+      void onModelReady;
 
-      onProgress?.('Initializing 3D environment & lighting...', 10);
+      onProgress?.('Initializing 3D environment & lighting...', 12);
       eng.ensureSceneEnvironment();
       if (shouldCancel?.()) return false;
 
@@ -404,11 +332,13 @@ export const SanctuaryViewport = forwardRef<
 
       const modeKey = `${isAr ? 'ar' : 'vr'}_${propsRef.current.room.theme}`;
       if (!eng.isSoftwareGl && eng.compiledModeKey !== modeKey) {
-        onProgress?.('Compiling environment shaders...', 22);
+        onProgress?.('Preparing environment shaders...', 35);
         if (typeof eng.renderer.compileAsync === 'function') {
           await eng.renderer
             .compileAsync(eng.scene, eng.camera)
-            .catch(() => {});
+            .catch((error) => {
+              console.warn('[SanctuaryViewport] Environment shader precompile failed; continuing with runtime compilation.', error);
+            });
         } else {
           eng.renderer.compile(eng.scene, eng.camera);
         }
@@ -416,37 +346,15 @@ export const SanctuaryViewport = forwardRef<
       }
       if (shouldCancel?.()) return false;
 
-      if (modelIds.length === 0) {
-        onProgress?.('Sanctuary ready', 100);
-        return true;
-      }
-
-      for (let i = 0; i < modelIds.length; i++) {
-        if (shouldCancel?.()) return false;
-        const id = modelIds[i];
-        const summary = propsRef.current.library.find((m) => m.id === id);
-        const label = summary?.name ?? `Avatar ${i + 1}`;
-        const basePct = 25 + Math.round((i / modelIds.length) * 73);
-        const spanPct = Math.round(73 / modelIds.length);
-        try {
-          await prewarmModelInternal(id, isAr, (msg, pct) => {
-            if (shouldCancel?.()) return;
-            const mapped =
-              pct !== undefined
-                ? Math.min(99, basePct + Math.round((pct / 100) * spanPct))
-                : basePct;
-            onProgress?.(`${label}: ${msg}`, mapped);
-          });
-          if (!shouldCancel?.()) {
-            onModelReady?.(id);
-          }
-        } catch {
-          // Skip broken single entry without blocking session launch
-        }
-      }
-
-      if (shouldCancel?.()) return false;
-      onProgress?.('All avatars ready!', 100);
+      // Do not decode, upload, and shader-compile every library avatar before
+      // entering XR. Large UnityPackages can otherwise create a substantial
+      // CPU/GPU memory spike. Avatars are loaded and warmed only when requested.
+      onProgress?.(
+        modelIds.length > 0
+          ? `Environment ready. ${modelIds.length} avatar(s) will load when spawned.`
+          : 'Sanctuary ready.',
+        100
+      );
       return true;
     },
     startVrSession: async (
