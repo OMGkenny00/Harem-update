@@ -169,6 +169,9 @@ export const SanctuaryViewport = forwardRef<
     eng.instances.forEach((inst) => {
       setAvatarCelShaded(inst.visualRoot, props.room.celShaded);
     });
+    preparedCharactersRef.current.forEach((inst) => {
+      setAvatarCelShaded(inst.visualRoot, props.room.celShaded);
+    });
     if (eng.xrMode !== 'ar') {
       eng.physics.rebuildEnvironmentColliders(props.room.theme);
     }
@@ -244,6 +247,13 @@ export const SanctuaryViewport = forwardRef<
       }
 
       let inst: PhysicsCharacterInstance;
+      if (spawnOptions?.forceFresh) {
+        const stalePrepared = preparedCharactersRef.current.get(modelId);
+        if (stalePrepared) {
+          preparedCharactersRef.current.delete(modelId);
+          eng.physics.removeCharacter(stalePrepared, eng.scene);
+        }
+      }
       const prepared = !spawnOptions?.forceFresh
         ? preparedCharactersRef.current.get(modelId)
         : undefined;
