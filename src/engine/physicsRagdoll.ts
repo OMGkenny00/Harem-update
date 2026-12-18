@@ -1717,6 +1717,7 @@ export class SanctuaryPhysicsWorld {
       modelName: name,
       boneCount: rigBoneAudit.filter((entry) => entry.mapped).length,
       skeletonSelection: visualRoot.userData.__humanoidSkeletonSelection ?? null,
+      boneInventory: visualRoot.userData.__humanoidBoneInventory ?? null,
       warnings: rigWarnings,
       mappedBones: rigBoneAudit,
     });
@@ -7086,6 +7087,33 @@ function extractMappedBones(root: THREE.Group, vrm: VRM | null): MappedBones {
     if (/^(?:lowerleg|shin|calf|knee)$/.test(label)) mappedRoleNames.add(side + 'LowerLeg');
     if (/^(?:foot|ankle)$/.test(label)) mappedRoleNames.add(side + 'Foot');
   }
+
+  const anatomicalNamePattern = /hip|pelvis|spine|chest|torso|neck|head|shoulder|clav|arm|elbow|forearm|hand|wrist|leg|thigh|knee|shin|calf|foot|ankle|\u80a9|\u8155|\u624b|\u8170|\u8db3|\u3072\u3056|\u3072\u3058/i;
+  const boneInventory = allBones
+    .filter((bone) => anatomicalNamePattern.test(bone.name || ''))
+    .slice(0, 300)
+    .map((bone) => {
+      const ancestors: string[] = [];
+      let parent = bone.parent;
+      while (parent && parent !== root && ancestors.length < 4) {
+        ancestors.push(parent.name || parent.type);
+        parent = parent.parent;
+      }
+      return {
+        name: bone.name || '',
+        normalizedLabel: normalizeHumanoidBoneLabel(bone.name || ''),
+        side: getHumanoidBoneSide(bone.name || ''),
+        parent: bone.parent?.name || null,
+        ancestors,
+      };
+    });
+
+  root.userData.__humanoidBoneInventory = {
+    totalSceneBoneCount: allBones.length,
+    anatomicalCandidateCount: boneInventory.length,
+    truncated: allBones.filter((bone) => anatomicalNamePattern.test(bone.name || '')).length > boneInventory.length,
+    candidates: boneInventory,
+  };
 
   root.userData.__humanoidSkeletonSelection = {
     strategy: 'scene-wide-structural-mapping',
