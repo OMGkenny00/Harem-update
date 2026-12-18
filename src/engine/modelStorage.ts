@@ -4638,6 +4638,7 @@ export async function loadAvatarFromRecord(
   });
   const texturePreparationStartedAt = performance.now();
   const textureLoaderWaitStartedAt = performance.now();
+  const pendingLoadsBeforeTextureSettle = pendingLoads;
   // Wait for async TextureLoader requests started by FBXLoader before inspecting/downscaling
   if (pendingLoads > 0) {
     await Promise.race([
@@ -4649,7 +4650,8 @@ export async function loadAvatarFromRecord(
   }
 
   loadStage('texture-loader-settle', textureLoaderWaitStartedAt, {
-    pendingLoadsAtWaitStart: pendingLoads,
+    pendingLoadsAtWaitStart: pendingLoadsBeforeTextureSettle,
+    pendingLoadsAfterWait: pendingLoads,
   });
 
   const flipYForModel = primaryFormat === 'fbx';
