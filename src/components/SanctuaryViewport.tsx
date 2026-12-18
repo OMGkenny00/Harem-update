@@ -121,6 +121,149 @@ function detectSoftwareGl(): boolean {
   }
 }
 
+
+interface AvatarRendererPrewarmStats {
+  meshCount: number;
+  skinnedMeshCount: number;
+  materialSlots: number;
+  uniqueMaterialCount: number;
+  geometryCount: number;
+  vertexCount: number;
+  indexCount: number;
+  textureCount: number;
+  renderCalls: number;
+  renderTriangles: number;
+  rendererGeometries: number;
+  rendererTextures: number;
+  rendererPrograms: number;
+  renderDurationMs: number;
+}
+
+/**
+ * Force every imported avatar mesh through a real WebGL render while the
+ * loading screen is active. renderer.compile() alone does not upload geometry
+ * or textures, so this deliberately performs one staging render as well.
+ *
+ * All temporary visibility / culling / material changes are restored before
+ * the dormant avatar is returned to the preparation pool.
+ */
+function prewarmAvatarRendererResources(
+  renderer: THREE.WebGLRenderer,
+  scene: THREE.Scene,
+  visualRoot: THREE.Object3D
+): AvatarRendererPrewarmStats {
+  const objectStates: { object: THREE.Object3D; visible: boolean; frustumCulled?: boolean }[] = [];
+  const materialStates: { material: THREE.Material; visible: boolean }[] = [];
+  const materials = new Set<THREE.Material>();
+  const geometries = new Set<THREE.BufferGeometry>();
+  const textures = new Set<THREE.Texture>();
+  let meshCount = 0;
+  let skinnedMeshCount = 0;
+  let materialSlots = 0;
+  let vertexCount = 0;
+  let indexCount = 0;
+
+  const inspectTexture = (value: unknown) => {
+    if (!value || typeof value !== 'object') return;
+    const candidate = value as { isTexture?: boolean; value?: unknown };
+    if (candidate.isTexture) textures.add(value as THREE.Texture);
+    else if (candidate.value && typeof candidate.value === 'object' &&
+      (candidate.value as { isTexture?: boolean }).isTexture) {
+      textures.add(candidate.value as THREE.Texture);
+    }
+  };
+
+  visualRoot.traverse((object) => {
+    objectStates.push({
+      object,
+      visible: object.visible,
+      ...('frustumCulled' in object
+        ? { frustumCulled: (object as THREE.Mesh).frustumCulled }
+        : {}),
+    });
+    object.visible = true;
+
+    const mesh = object as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    meshCount += 1;
+    if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) skinnedMeshCount += 1;
+    mesh.frustumCulled = false;
+    if (mesh.geometry) {
+      geometries.add(mesh.geometry);
+      vertexCount += mesh.geometry.attributes.position?.count ?? 0;
+      indexCount += mesh.geometry.index?.count ?? 0;
+    }
+
+    const meshMaterials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const material of meshMaterials) {
+      if (!material) continue;
+      materialSlots += 1;
+      materials.add(material);
+      materialStates.push({ material, visible: material.visible });
+      material.visible = true;
+      Object.values(material).forEach(inspectTexture);
+      const uniforms = (material as THREE.ShaderMaterial).uniforms;
+      if (uniforms) Object.values(uniforms).forEach((uniform) => inspectTexture(uniform?.value));
+    }
+  });
+
+  const bounds = new THREE.Box3().setFromObject(visualRoot, true);
+  const center = new THREE.Vector3();
+  const size = new THREE.Vector3();
+  bounds.getCenter(center);
+  bounds.getSize(size);
+  const radius = Math.max(0.5, size.length() * 0.5);
+  const stagingCamera = new THREE.PerspectiveCamera(
+    50,
+    1,
+    Math.max(0.01, radius / 100),
+    Math.max(20, radius * 12)
+  );
+  stagingCamera.position.set(center.x, center.y + radius * 0.08, center.z + radius * 2.8);
+  stagingCamera.lookAt(center);
+  stagingCamera.layers.enableAll();
+  stagingCamera.updateProjectionMatrix();
+  stagingCamera.updateMatrixWorld(true);
+
+  const startedAt = performance.now();
+  try {
+    visualRoot.updateMatrixWorld(true);
+    // This render compiles the active material variants and submits every
+    // mesh's geometry / textures to WebGL before the user can press Spawn.
+    renderer.render(scene, stagingCamera);
+  } finally {
+    for (let index = materialStates.length - 1; index >= 0; index--) {
+      const state = materialStates[index];
+      state.material.visible = state.visible;
+    }
+    for (let index = objectStates.length - 1; index >= 0; index--) {
+      const state = objectStates[index];
+      state.object.visible = state.visible;
+      if (state.frustumCulled !== undefined) {
+        (state.object as THREE.Mesh).frustumCulled = state.frustumCulled;
+      }
+    }
+    visualRoot.updateMatrixWorld(true);
+  }
+
+  return {
+    meshCount,
+    skinnedMeshCount,
+    materialSlots,
+    uniqueMaterialCount: materials.size,
+    geometryCount: geometries.size,
+    vertexCount,
+    indexCount,
+    textureCount: textures.size,
+    renderCalls: renderer.info.render.calls,
+    renderTriangles: renderer.info.render.triangles,
+    rendererGeometries: renderer.info.memory.geometries,
+    rendererTextures: renderer.info.memory.textures,
+    rendererPrograms: renderer.info.programs?.length ?? 0,
+    renderDurationMs: Number((performance.now() - startedAt).toFixed(2)),
+  };
+}
+
 export const SanctuaryViewport = forwardRef<
   SanctuaryViewportHandle,
   SanctuaryViewportProps
@@ -495,6 +638,26 @@ export const SanctuaryViewport = forwardRef<
             eng.scene
           );
           setAvatarCelShaded(prepared.visualRoot, propsRef.current.room.celShaded);
+          const rendererPrewarmStartedAt = performance.now();
+          try {
+            const rendererPrewarm = prewarmAvatarRendererResources(
+              eng.renderer,
+              eng.scene,
+              prepared.visualRoot
+            );
+            logDiagnostic('info', 'avatar-preparation', 'Avatar renderer resources prewarmed', {
+              modelId,
+              ...rendererPrewarm,
+              totalPrewarmDurationMs: Number((performance.now() - rendererPrewarmStartedAt).toFixed(2)),
+            });
+          } catch (error) {
+            // A GPU warm-up failure must not discard the already prepared ragdoll.
+            logDiagnostic('warning', 'avatar-preparation', 'Avatar renderer prewarm failed; renderer will upload resources on demand', {
+              modelId,
+              durationMs: Number((performance.now() - rendererPrewarmStartedAt).toFixed(2)),
+              error,
+            });
+          }
           preparedCharactersRef.current.set(modelId, prepared);
           logDiagnostic('info', 'avatar-preparation', 'Dormant character physics prepared', {
             modelId,
