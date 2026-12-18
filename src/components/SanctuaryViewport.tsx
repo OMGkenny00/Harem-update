@@ -30,6 +30,7 @@ import {
 } from '../engine/roomBuilder';
 import { applyExclusiveToggleValue, normalizeExclusiveToggleGroups } from '../engine/vrcfuryImport';
 import { createVrLeftHandMenu, VrLeftHandMenu } from '../engine/vrPanel';
+import { logDiagnostic } from '../engine/diagnostics';
 import {
   CharacterPhysicsMode,
   ImportedModelSummary,
@@ -196,14 +197,26 @@ export const SanctuaryViewport = forwardRef<
     const eng = engineRef.current;
     if (!eng || eng.isSpawning) return;
     eng.isSpawning = true;
+    const spawnStartedAt = performance.now();
+    const logSpawnStage = (stage: string, startedAt: number, data: Record<string, unknown> = {}) => {
+      logDiagnostic('info', 'spawn-performance', 'Avatar spawn stage completed', {
+        modelId,
+        stage,
+        durationMs: Number((performance.now() - startedAt).toFixed(2)),
+        ...data,
+      });
+    };
     let spawnedInst: PhysicsCharacterInstance | null = null;
     try {
+      let stageStartedAt = performance.now();
       const record = await getStoredModel(modelId);
+      logSpawnStage('storage-record-lookup', stageStartedAt);
       if (!record) {
         propsRef.current.onErrorNotice('Model file not found in local library.');
         return;
       }
 
+      stageStartedAt = performance.now();
       const { asset, isFromPool } = await acquireAvatarAssetForSpawn(
         modelId,
         (msg) => {
@@ -214,6 +227,10 @@ export const SanctuaryViewport = forwardRef<
         },
         spawnOptions?.forceFresh ?? false
       );
+      logSpawnStage('asset-acquire-parse-and-prepare', stageStartedAt, {
+        isFromPool,
+        forceFresh: spawnOptions?.forceFresh ?? false,
+      });
 
       const activeTheme =
         eng.xrMode === 'ar' ? 'passthrough' : propsRef.current.room.theme;
@@ -240,6 +257,7 @@ export const SanctuaryViewport = forwardRef<
         );
       }
 
+      stageStartedAt = performance.now();
       const inst = eng.physics.spawnCharacter(
         record.id,
         record.name,
@@ -249,6 +267,12 @@ export const SanctuaryViewport = forwardRef<
         activeTheme,
         eng.scene
       );
+      logSpawnStage('synchronous-physics-character-construction', stageStartedAt, {
+        isFromPool,
+        rendererGeometries: eng.renderer.info.memory.geometries,
+        rendererTextures: eng.renderer.info.memory.textures,
+        rendererPrograms: eng.renderer.info.programs?.length ?? null,
+      });
       spawnedInst = inst;
       if (spawnOptions?.scale && Math.abs(spawnOptions.scale - inst.scale) > 0.001) {
         eng.physics.setCharacterScale(inst, spawnOptions.scale);
@@ -261,21 +285,51 @@ export const SanctuaryViewport = forwardRef<
       // Hide until async stereo shader compilation completes so XR loop never freezes or ticks incomplete state!
       inst.visualRoot.visible = false;
 
+      stageStartedAt = performance.now();
+      let shaderCompileFailed = false;
       if (typeof eng.renderer.compileAsync === 'function' && !eng.isSoftwareGl) {
         const activeCam = eng.renderer.xr.isPresenting
           ? eng.renderer.xr.getCamera()
           : eng.camera;
         await eng.renderer
           .compileAsync(inst.visualRoot, activeCam, eng.scene)
-          .catch(() => {});
+          .catch((error) => {
+            shaderCompileFailed = true;
+            console.warn('[SanctuaryViewport] Avatar shader compilation failed; continuing with runtime compilation.', error);
+          });
       }
+      logSpawnStage('avatar-shader-compilation', stageStartedAt, {
+        skipped: typeof eng.renderer.compileAsync !== 'function' || eng.isSoftwareGl,
+        failed: shaderCompileFailed,
+        rendererGeometries: eng.renderer.info.memory.geometries,
+        rendererTextures: eng.renderer.info.memory.textures,
+        rendererPrograms: eng.renderer.info.programs?.length ?? null,
+      });
       await new Promise((r) => setTimeout(r, 16));
       inst.visualRoot.visible = true;
       eng.instances.push(inst);
+      stageStartedAt = performance.now();
       eng.rebuildColliderMeshesCache();
+      logSpawnStage('collider-cache-rebuild', stageStartedAt, {
+        spawnedCharacterCount: eng.instances.length,
+      });
       eng.selectedInstanceId = inst.instanceId;
       spawnedInst = null;
+      logDiagnostic('info', 'spawn-performance', 'Avatar spawn completed', {
+        modelId,
+        totalDurationMs: Number((performance.now() - spawnStartedAt).toFixed(2)),
+        isFromPool,
+        spawnedCharacterCount: eng.instances.length,
+        rendererGeometries: eng.renderer.info.memory.geometries,
+        rendererTextures: eng.renderer.info.memory.textures,
+        rendererPrograms: eng.renderer.info.programs?.length ?? null,
+      });
     } catch (err) {
+      logDiagnostic('error', 'spawn-performance', 'Avatar spawn failed', {
+        modelId,
+        elapsedMs: Number((performance.now() - spawnStartedAt).toFixed(2)),
+        error: err,
+      });
       console.error('Failed to spawn character:', err);
       if (spawnedInst && engineRef.current) {
         try {
