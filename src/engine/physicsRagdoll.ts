@@ -2514,6 +2514,7 @@ export class SanctuaryPhysicsWorld {
     moveRingGroup.add(moveRingDisc);
     scene.add(moveRingGroup);
 
+    const secondaryDiscoveryStartedAt = performance.now();
     const meshRoleMap = buildMeshRoleMap(visualRoot, asset.toggles);
     const clothBones = extractSecondaryClothBones(
       visualRoot,
@@ -2527,6 +2528,13 @@ export class SanctuaryPhysicsWorld {
     const activeSpringBoneSet = new Set<THREE.Object3D>(
       clothBones.map((cb) => cb.bone)
     );
+    logDiagnostic('info', 'spawn-performance', 'Avatar spawn substage completed', {
+      modelId,
+      stage: 'secondary-rig-discovery',
+      durationMs: Number((performance.now() - secondaryDiscoveryStartedAt).toFixed(2)),
+      meshCount: meshRoleMap.size,
+      secondaryBoneCount: clothBones.length,
+    });
 
     // Resolve UnityPackage Transform Constraints (Rotation / Position / Parent / Aim / LookAt / Scale)
     const transformConstraints: ResolvedTransformConstraint[] = [];
@@ -2622,6 +2630,7 @@ export class SanctuaryPhysicsWorld {
       else if (side >= 0 && !breastBonePts.right) breastBonePts.right = wp;
     });
 
+    const softBakeStartedAt = performance.now();
     const softPhysUniforms = bakeAvatarSoftPhysics(
       visualRoot,
       meshRoleMap,
@@ -2635,6 +2644,12 @@ export class SanctuaryPhysicsWorld {
       rPelvis,
       breastBonePts
     );
+    logDiagnostic('info', 'spawn-performance', 'Avatar spawn substage completed', {
+      modelId,
+      stage: 'soft-physics-vertex-bake',
+      durationMs: Number((performance.now() - softBakeStartedAt).toFixed(2)),
+      meshCount: meshRoleMap.size,
+    });
     const boobSizeScale =
       typeof visualRoot.userData.__boobScale === 'number' &&
       Number.isFinite(visualRoot.userData.__boobScale)
@@ -2823,6 +2838,7 @@ export class SanctuaryPhysicsWorld {
     visualRoot.updateMatrixWorld(true);
 
     // Post-spawn visible-mesh verification: ensure rendered meshes (not just MoveRing/pelvis) stay inside room bounds
+    const visibleBoundsStartedAt = performance.now();
     const visBox = new THREE.Box3();
     const tmpVisBox = new THREE.Box3();
     visualRoot.traverse((obj) => {
@@ -2853,6 +2869,11 @@ export class SanctuaryPhysicsWorld {
         tmpVisBox.copy(obj.geometry.boundingBox).applyMatrix4(obj.matrixWorld);
         visBox.union(tmpVisBox);
       }
+    });
+    logDiagnostic('info', 'spawn-performance', 'Avatar spawn substage completed', {
+      modelId,
+      stage: 'visible-mesh-bounds-verification',
+      durationMs: Number((performance.now() - visibleBoundsStartedAt).toFixed(2)),
     });
 
     if (!visBox.isEmpty() && Number.isFinite(visBox.min.x + visBox.max.x + visBox.min.y + visBox.min.z + visBox.max.z)) {
