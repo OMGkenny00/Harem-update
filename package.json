@@ -15,7 +15,7 @@
     "test:report": "tsx tests/unityPackageImportReport.test.ts",
     "test:fbx": "tsx tests/fbxSkinning.test.ts",
     "test:fbx-loader": "tsx tests/fbxLoaderDiagnostics.test.ts",
-    "test": "npm run test:vrcfury && npm run test:rig && npm run test:selection && npm run test:report && npm run test:fbx && npm run test:fbx-loader"
+    "test": "npm run test:vrcfury && npm run test:rig && npm run test:selection && npm run test:report && npm run test:fbx && npm run test:fbx-loader && tsx tests/diagnosticsFrameTiming.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
