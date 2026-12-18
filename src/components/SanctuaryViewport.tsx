@@ -130,6 +130,8 @@ export const SanctuaryViewport = forwardRef<
   const propsRef = useRef(props);
   propsRef.current = props;
 
+  const preparedCharactersRef = useRef<Map<string, PhysicsCharacterInstance>>(new Map());
+
   const engineRef = useRef<{
     renderer: THREE.WebGLRenderer;
     scene: THREE.Scene;
@@ -216,22 +218,6 @@ export const SanctuaryViewport = forwardRef<
         return;
       }
 
-      stageStartedAt = performance.now();
-      const { asset, isFromPool } = await acquireAvatarAssetForSpawn(
-        modelId,
-        (msg) => {
-          if (engineRef.current) {
-            engineRef.current.spawningStatus = msg;
-            engineRef.current.refreshVrMenu();
-          }
-        },
-        spawnOptions?.forceFresh ?? false
-      );
-      logSpawnStage('asset-acquire-parse-and-prepare', stageStartedAt, {
-        isFromPool,
-        forceFresh: spawnOptions?.forceFresh ?? false,
-      });
-
       const activeTheme =
         eng.xrMode === 'ar' ? 'passthrough' : propsRef.current.room.theme;
 
@@ -257,25 +243,58 @@ export const SanctuaryViewport = forwardRef<
         );
       }
 
-      eng.spawningStatus = 'Building avatar physics...';
-      eng.refreshVrMenu();
-      stageStartedAt = performance.now();
-      const inst = eng.physics.spawnCharacter(
-        record.id,
-        record.name,
-        asset,
-        isFromPool,
-        desiredPos,
-        activeTheme,
-        eng.scene
-      );
-      logSpawnStage('synchronous-physics-character-construction', stageStartedAt, {
-        isFromPool,
-        rendererGeometries: eng.renderer.info.memory.geometries,
-        rendererTextures: eng.renderer.info.memory.textures,
-        rendererPrograms: eng.renderer.info.programs?.length ?? null,
-      });
-      spawnedInst = inst;
+      let inst: PhysicsCharacterInstance;
+      const prepared = !spawnOptions?.forceFresh
+        ? preparedCharactersRef.current.get(modelId)
+        : undefined;
+      if (prepared) {
+        stageStartedAt = performance.now();
+        preparedCharactersRef.current.delete(modelId);
+        spawnedInst = prepared;
+        eng.physics.activatePreparedCharacter(prepared, desiredPos, activeTheme);
+        inst = prepared;
+        logSpawnStage('activate-prepared-character', stageStartedAt, {
+          preparedPhysicsBodies: 11,
+          rendererGeometries: eng.renderer.info.memory.geometries,
+          rendererTextures: eng.renderer.info.memory.textures,
+        });
+      } else {
+        stageStartedAt = performance.now();
+        const { asset, isFromPool } = await acquireAvatarAssetForSpawn(
+          modelId,
+          (msg) => {
+            if (engineRef.current) {
+              engineRef.current.spawningStatus = msg;
+              engineRef.current.refreshVrMenu();
+            }
+          },
+          spawnOptions?.forceFresh ?? false
+        );
+        logSpawnStage('asset-acquire-parse-and-prepare', stageStartedAt, {
+          isFromPool,
+          forceFresh: spawnOptions?.forceFresh ?? false,
+        });
+
+        eng.spawningStatus = 'Building avatar physics...';
+        eng.refreshVrMenu();
+        stageStartedAt = performance.now();
+        inst = eng.physics.spawnCharacter(
+          record.id,
+          record.name,
+          asset,
+          isFromPool,
+          desiredPos,
+          activeTheme,
+          eng.scene
+        );
+        spawnedInst = inst;
+        logSpawnStage('synchronous-physics-character-construction', stageStartedAt, {
+          isFromPool,
+          rendererGeometries: eng.renderer.info.memory.geometries,
+          rendererTextures: eng.renderer.info.memory.textures,
+          rendererPrograms: eng.renderer.info.programs?.length ?? null,
+        });
+      }
       if (spawnOptions?.scale && Math.abs(spawnOptions.scale - inst.scale) > 0.001) {
         eng.physics.setCharacterScale(inst, spawnOptions.scale);
       }
@@ -386,7 +405,12 @@ export const SanctuaryViewport = forwardRef<
       const eng = engineRef.current;
       if (!eng) return false;
       const isAr = mode === 'ar';
-      void onModelReady;
+
+      // Dispose any dormant characters left by a previous preparation attempt.
+      preparedCharactersRef.current.forEach((inst) => {
+        eng.physics.removeCharacter(inst, eng.scene);
+      });
+      preparedCharactersRef.current.clear();
 
       onProgress?.('Initializing 3D environment & lighting...', 12);
       eng.ensureSceneEnvironment();
@@ -421,12 +445,59 @@ export const SanctuaryViewport = forwardRef<
       }
       if (shouldCancel?.()) return false;
 
-      // Do not decode, upload, and shader-compile every library avatar before
-      // entering XR. Large UnityPackages can otherwise create a substantial
-      // CPU/GPU memory spike. Avatars are loaded and warmed only when requested.
+      // Fully construct every library character before entering XR. The prepared
+      // ragdolls are hidden and detached from the live physics world, so they do
+      // not add per-frame simulation cost while waiting to be spawned.
+      const uniqueModelIds = Array.from(new Set(modelIds));
+      for (let index = 0; index < uniqueModelIds.length; index++) {
+        if (shouldCancel?.()) return false;
+        const modelId = uniqueModelIds[index];
+        if (preparedCharactersRef.current.has(modelId)) continue;
+        const pct = 40 + Math.round(((index + 1) / Math.max(1, uniqueModelIds.length)) * 58);
+        onProgress?.(`Preparing avatar ${index + 1} of ${uniqueModelIds.length}...`, pct);
+        try {
+          const record = await getStoredModel(modelId);
+          if (!record) {
+            logDiagnostic('warning', 'avatar-preparation', 'Library model missing during pre-session preparation', { modelId });
+            continue;
+          }
+          const { asset, isFromPool } = await acquireAvatarAssetForSpawn(
+            modelId,
+            (msg) => onProgress?.(`Avatar ${index + 1}/${uniqueModelIds.length}: ${msg}`, pct),
+            false
+          );
+          const prepStartedAt = performance.now();
+          const prepared = eng.physics.prepareCharacter(
+            record.id,
+            record.name,
+            asset,
+            isFromPool,
+            new THREE.Vector3(0, 0.25, -0.5),
+            isAr ? 'passthrough' : propsRef.current.room.theme,
+            eng.scene
+          );
+          setAvatarCelShaded(prepared.visualRoot, propsRef.current.room.celShaded);
+          preparedCharactersRef.current.set(modelId, prepared);
+          logDiagnostic('info', 'avatar-preparation', 'Dormant character physics prepared', {
+            modelId,
+            durationMs: Number((performance.now() - prepStartedAt).toFixed(2)),
+            rendererGeometries: eng.renderer.info.memory.geometries,
+            rendererTextures: eng.renderer.info.memory.textures,
+          });
+          onModelReady?.(modelId);
+        } catch (error) {
+          logDiagnostic('error', 'avatar-preparation', 'Avatar preparation failed; spawn will use the normal fallback path', {
+            modelId,
+            error,
+          });
+        }
+        // Let the loading UI and browser process input between large UnityPackage imports.
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      }
+      if (shouldCancel?.()) return false;
       onProgress?.(
-        modelIds.length > 0
-          ? `Environment ready. ${modelIds.length} avatar(s) will load when spawned.`
+        preparedCharactersRef.current.size > 0
+          ? `Prepared ${preparedCharactersRef.current.size} avatar(s). Sanctuary is ready.`
           : 'Sanctuary ready.',
         100
       );
@@ -2039,6 +2110,8 @@ export const SanctuaryViewport = forwardRef<
       );
 
       instances.forEach((inst) => physics.removeCharacter(inst, scene));
+      preparedCharactersRef.current.forEach((inst) => physics.removeCharacter(inst, scene));
+      preparedCharactersRef.current.clear();
       physics.clearXrRoomColliders(scene);
       highlightSprites.forEach((sp) => {
         scene.remove(sp);
