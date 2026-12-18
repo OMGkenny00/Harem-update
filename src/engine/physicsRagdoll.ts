@@ -7088,31 +7088,61 @@ function extractMappedBones(root: THREE.Group, vrm: VRM | null): MappedBones {
     if (/^(?:foot|ankle)$/.test(label)) mappedRoleNames.add(side + 'Foot');
   }
 
-  const anatomicalNamePattern = /hip|pelvis|spine|chest|torso|neck|head|shoulder|clav|arm|elbow|forearm|hand|wrist|leg|thigh|knee|shin|calf|foot|ankle|\u80a9|\u8155|\u624b|\u8170|\u8db3|\u3072\u3056|\u3072\u3058/i;
-  const boneInventory = allBones
-    .filter((bone) => anatomicalNamePattern.test(bone.name || ''))
-    .slice(0, 300)
-    .map((bone) => {
-      const ancestors: string[] = [];
-      let parent = bone.parent;
-      while (parent && parent !== root && ancestors.length < 4) {
-        ancestors.push(parent.name || parent.type);
-        parent = parent.parent;
-      }
-      return {
-        name: bone.name || '',
-        normalizedLabel: normalizeHumanoidBoneLabel(bone.name || ''),
-        side: getHumanoidBoneSide(bone.name || ''),
-        parent: bone.parent?.name || null,
-        ancestors,
-      };
-    });
+  const anatomicalNamePattern = /hip|pelvis|spine|chest|torso|neck|head|shoulder|clav|arm|elbow|forearm|hand|wrist|leg|thigh|knee|shin|calf|foot|ankle|\\u80a9|\\u8155|\\u624b|\\u8170|\\u8db3|\\u3072\\u3056|\\u3072\\u3058/i;
+  const describeBone = (bone: THREE.Object3D) => {
+    const ancestors: string[] = [];
+    let parent = bone.parent;
+    while (parent && parent !== root && ancestors.length < 6) {
+      ancestors.push(parent.name || parent.type);
+      parent = parent.parent;
+    }
+    return {
+      name: bone.name || '',
+      normalizedLabel: normalizeHumanoidBoneLabel(bone.name || ''),
+      side: getHumanoidBoneSide(bone.name || ''),
+      parent: bone.parent?.name || null,
+      ancestors,
+    };
+  };
+  const inventoryPriority = (bone: THREE.Object3D): number => {
+    const label = normalizeHumanoidBoneLabel(bone.name || '');
+    const side = getHumanoidBoneSide(bone.name || '');
+    if (side && /upperarm|arm|lowerarm|forearm|elbow|hand|wrist|upperleg|upleg|thigh|lowerleg|shin|calf|knee|foot|ankle/.test(label)) return 0;
+    if (/hips|pelvis|spine|chest|torso|neck|head/.test(label)) return 1;
+    if (side && /shoulder|clavicle/.test(label)) return 2;
+    return 3;
+  };
+  const skeletonInventory = Array.from(
+    new Set(skinnedMeshes.map((mesh) => mesh.skeleton).filter(Boolean))
+  ).map((skeleton, index) => {
+    const skeletonBones = Array.from(new Set(skeleton.bones));
+    const anatomicalBones = skeletonBones.filter((bone) =>
+      anatomicalNamePattern.test(bone.name || '')
+    );
+    const orderedBones = [...anatomicalBones].sort(
+      (a, b) => inventoryPriority(a) - inventoryPriority(b)
+    );
+    const candidates = orderedBones.slice(0, 160).map(describeBone);
+    return {
+      skeletonIndex: index,
+      boneCount: skeletonBones.length,
+      anatomicalCandidateCount: anatomicalBones.length,
+      truncated: anatomicalBones.length > candidates.length,
+      candidates,
+    };
+  });
+  const sceneOnlyBones = allBones.filter((bone) =>
+    anatomicalNamePattern.test(bone.name || '')
+  );
+  const sceneOnlyInventory = sceneOnlyBones.slice(0, 80).map(describeBone);
 
   root.userData.__humanoidBoneInventory = {
     totalSceneBoneCount: allBones.length,
-    anatomicalCandidateCount: boneInventory.length,
-    truncated: allBones.filter((bone) => anatomicalNamePattern.test(bone.name || '')).length > boneInventory.length,
-    candidates: boneInventory,
+    uniqueSkeletonCount: skeletonInventory.length,
+    skeletons: skeletonInventory,
+    sceneOnlyAnatomicalCandidateCount: sceneOnlyBones.length,
+    sceneOnlyTruncated: sceneOnlyBones.length > sceneOnlyInventory.length,
+    sceneOnlyCandidates: sceneOnlyInventory,
   };
 
   root.userData.__humanoidSkeletonSelection = {
