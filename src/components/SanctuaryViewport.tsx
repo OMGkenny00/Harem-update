@@ -1639,15 +1639,19 @@ export const SanctuaryViewport = forwardRef<
 
     const onResize = () => {
       if (!container) return;
+      const eng = engineRef.current;
+
+      // WebXR owns the drawing buffer dimensions while a session is presenting.
+      // Applying the normal window/container resize here can conflict with the
+      // XR compositor and produce a renderer warning or a corrupted XR view.
+      if (renderer.xr.isPresenting || (eng && eng.xrMode !== 'none')) return;
+
       const w = Math.max(1, container.clientWidth);
       const h = Math.max(1, container.clientHeight);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
-      const eng = engineRef.current;
-      if (eng && eng.xrMode === 'none') {
-        renderer.render(scene, camera);
-      }
+      renderer.render(scene, camera);
     };
     window.addEventListener('resize', onResize);
 
