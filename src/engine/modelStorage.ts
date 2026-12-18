@@ -4417,7 +4417,7 @@ export async function loadAvatarFromRecord(
       const sub = extraModelsToParse[i];
       const pct = 20 + Math.round(((i + 1) / extraModelsToParse.length) * 20);
       onProgress?.(
-        `Parsing part ${i + 1}/${mergeableExtraModels.length}...`,
+        `Parsing part ${i + 1}/${extraModelsToParse.length}...`,
         pct
       );
       await maybeYield();
