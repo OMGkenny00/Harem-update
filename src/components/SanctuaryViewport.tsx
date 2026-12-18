@@ -337,7 +337,7 @@ export const SanctuaryViewport = forwardRef<
           await eng.renderer
             .compileAsync(eng.scene, eng.camera)
             .catch((error) => {
-              logDiagnostic('warning', 'performance', 'Environment shader precompile failed; continuing with runtime compilation', { error });
+              console.warn('[SanctuaryViewport] Environment shader precompile failed; continuing with runtime compilation.', error);
             });
         } else {
           eng.renderer.compile(eng.scene, eng.camera);
