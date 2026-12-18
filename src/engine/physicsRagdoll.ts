@@ -3009,12 +3009,8 @@ export class SanctuaryPhysicsWorld {
       body.position.x += dx;
       body.position.y += dy;
       body.position.z += dz;
-      body.previousPosition.x += dx;
-      body.previousPosition.y += dy;
-      body.previousPosition.z += dz;
-      body.interpolatedPosition.x += dx;
-      body.interpolatedPosition.y += dy;
-      body.interpolatedPosition.z += dz;
+      body.previousPosition.copy(body.position);
+      body.interpolatedPosition.copy(body.position);
       body.aabbNeedsUpdate = true;
       body.velocity.set(0, 0, 0);
       body.angularVelocity.set(0, 0, 0);
