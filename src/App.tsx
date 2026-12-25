@@ -19,6 +19,7 @@ import {
 import {
   deleteStoredModel,
   importModelFiles,
+  importVrmBodyClothingPair,
   isModelPreloaded,
   listStoredModels,
   mergeStoredModels,
@@ -45,6 +46,9 @@ export default function App() {
   const [startMessage, setStartMessage] = useState('Preparing VR Sanctuary...');
 
   const [importing, setImporting] = useState(false);
+  const [showPairImport, setShowPairImport] = useState(false);
+  const [pairBodyFile, setPairBodyFile] = useState<File | null>(null);
+  const [pairClothingFile, setPairClothingFile] = useState<File | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [statusProgress, setStatusProgress] = useState<number>(0);
 
@@ -122,6 +126,37 @@ export default function App() {
       setStatusNotice(null);
       setStatusProgress(0);
       e.target.value = '';
+    }
+  };
+
+  const handleImportVrmPair = async () => {
+    if (!pairBodyFile || !pairClothingFile) return;
+    setImporting(true);
+    setErrorNotice(null);
+    setStatusNotice('Preparing paired VRM avatar...');
+    setStatusProgress(8);
+    try {
+      const record = await importVrmBodyClothingPair(pairBodyFile, pairClothingFile, (message, percent) => {
+        setStatusNotice(message);
+        if (percent !== undefined) setStatusProgress(Math.min(98, Math.round(percent)));
+      });
+      logDiagnostic('info', 'import', 'Paired VRM import completed', {
+        modelId: record.id,
+        bodyModel: pairBodyFile.name,
+        clothingModel: pairClothingFile.name,
+      });
+      setStatusProgress(100);
+      setShowPairImport(false);
+      setPairBodyFile(null);
+      setPairClothingFile(null);
+      await refreshLibrary();
+    } catch (error) {
+      logDiagnostic('error', 'import', 'Paired VRM import failed', { error });
+      setErrorNotice(error instanceof Error ? error.message : 'Could not import the paired VRM files.');
+    } finally {
+      setImporting(false);
+      setStatusNotice(null);
+      setStatusProgress(0);
     }
   };
 
@@ -373,6 +408,43 @@ export default function App() {
           if (message) logDiagnostic('error', 'viewport', 'Viewport reported an error', { message });
         }}
       />
+
+      <button
+        type="button"
+        onClick={() => setShowPairImport(true)}
+        disabled={importing || inSession}
+        className="fixed bottom-5 left-5 z-20 inline-flex items-center gap-2 rounded-xl border border-sky-400/30 bg-slate-950/90 px-4 py-3 text-sm font-semibold text-sky-100 shadow-xl backdrop-blur hover:bg-slate-900 disabled:opacity-40 disabled:cursor-not-allowed"
+        title="Import a body-only VRM together with a clothed VRM"
+      >
+        <Layers className="h-4 w-4" />
+        Import paired VRMs
+      </button>
+
+      {showPairImport && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-5 backdrop-blur-sm">
+          <div className="w-full max-w-lg space-y-5 rounded-2xl border border-white/10 bg-[#111522] p-6 text-white shadow-2xl">
+            <div>
+              <h2 className="text-lg font-bold">Import combined avatar</h2>
+              <p className="mt-1 text-sm text-slate-400">Choose the complete body VRM first, then the clothed character VRM. Sanctuary will use the body as the primary skeleton and attach the character's clothing, face and hair.</p>
+            </div>
+            <label className="block space-y-2 text-sm">
+              <span className="font-semibold text-sky-200">Body model (VandaBO)</span>
+              <input type="file" accept=".vrm" onChange={(event) => setPairBodyFile(event.target.files?.[0] ?? null)} className="block w-full text-sm text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-sky-500/15 file:px-3 file:py-2 file:text-sky-200" />
+              {pairBodyFile && <span className="block text-xs text-emerald-300">{pairBodyFile.name}</span>}
+            </label>
+            <label className="block space-y-2 text-sm">
+              <span className="font-semibold text-sky-200">Clothed character (VandaCO)</span>
+              <input type="file" accept=".vrm" onChange={(event) => setPairClothingFile(event.target.files?.[0] ?? null)} className="block w-full text-sm text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-sky-500/15 file:px-3 file:py-2 file:text-sky-200" />
+              {pairClothingFile && <span className="block text-xs text-emerald-300">{pairClothingFile.name}</span>}
+            </label>
+            <p className="text-xs leading-relaxed text-amber-200/80">Both files must be VRM exports. This first version assumes compatible humanoid proportions and bone naming; it will not silently alter either original file.</p>
+            <div className="flex justify-end gap-3 pt-1">
+              <button type="button" onClick={() => setShowPairImport(false)} className="rounded-lg px-4 py-2 text-sm text-slate-300 hover:bg-white/5">Cancel</button>
+              <button type="button" disabled={!pairBodyFile || !pairClothingFile || importing} onClick={() => void handleImportVrmPair()} className="rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-40">Import and combine</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <input
         ref={fileInputRef}
