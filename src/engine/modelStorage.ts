@@ -5503,6 +5503,33 @@ export async function loadAvatarFromRecord(
   const defaultToggleValues = toggles.map((t) => t.value);
   applySavedTogglePreset(record.id, toggles, meshesById, blendshapesById, vrm);
 
+  const toggleKindCounts: Record<string, number> = {};
+  const toggleCategoryCounts: Record<string, number> = {};
+  toggles.forEach((item) => {
+    toggleKindCounts[item.kind] = (toggleKindCounts[item.kind] ?? 0) + 1;
+    toggleCategoryCounts[item.category] = (toggleCategoryCounts[item.category] ?? 0) + 1;
+  });
+  logDiagnostic('info', 'avatar-toggle', 'Avatar toggle inventory prepared', {
+    modelId: record.id,
+    modelName: record.name,
+    sourceFormat: record.format,
+    toggleCount: toggles.length,
+    toggleKindCounts,
+    toggleCategoryCounts,
+    meshRegistryCount: meshesById.size,
+    blendshapeRegistryCount: blendshapesById.size,
+    vrmExpressionCount: vrm?.expressionManager?.expressions.length ?? 0,
+    vrmSpringBoneJointCount: vrm?.springBoneManager?.joints.size ?? 0,
+    controls: toggles.slice(0, 40).map((item) => ({
+      id: item.id,
+      label: item.label,
+      kind: item.kind,
+      category: item.category,
+      targetName: item.targetName,
+      targetCount: item.vrcTargets?.length ?? 0,
+    })),
+  });
+
   // Emit a compact structural audit after the avatar has been assembled and
   // its source toggle defaults/presets have been applied. This is intended to
   // make Quest-side import failures diagnosable without inspecting the scene.
