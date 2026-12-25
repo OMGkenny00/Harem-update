@@ -5077,11 +5077,15 @@ export class SanctuaryPhysicsWorld {
           const effR = partR + probe.radius + 0.012 * s;
           if (dist < effR) {
             const pen = effR - dist;
-            // Ignore idle stationary XR controller micro-jitter against an already sleeping ragdoll
+            // The sleep ragdoll is intentionally passive. Quest controller
+            // grip poses contain small tracking fluctuations; do not wake the
+            // whole body for low-speed contact or the ragdoll visibly twitches.
+            // A deliberate hand movement still wakes it and applies contact.
+            const probeSpeed = probe.vel.length();
             if (
               b.sleepState === CANNON.Body.SLEEPING &&
-              probe.vel.lengthSq() < 0.004 &&
-              pen < 0.016 * s
+              probeSpeed < 0.10 &&
+              pen < 0.025 * s
             ) {
               continue;
             }
@@ -5115,7 +5119,9 @@ export class SanctuaryPhysicsWorld {
               b.position.z + _pushOtherA.z * pushMag
             );
 
-            const imp = Math.min(3.6, 0.48 + pen * 18.0);
+            // Scale the impulse with actual controller movement and
+            // penetration instead of injecting a fixed minimum kick.
+            const imp = THREE.MathUtils.clamp(probeSpeed * 1.15 + pen * 10.0, 0.12, 3.2);
             b.velocity.x = THREE.MathUtils.clamp(
               b.velocity.x * 0.7 + _pushOtherA.x * imp + probe.vel.x * 0.72,
               -3.8,
@@ -6948,11 +6954,10 @@ export class SanctuaryPhysicsWorld {
       inst.nextBlinkAt = elapsed + 1.4 + Math.random() * 2.2;
     }
 
-    // Eyes closed calmly in sleep mode (zero animation); natural single non-overlapping blink curve when awake
-    if (isSleeping) {
-      inst.blinkClosing = false;
-      inst.blinkVal = Math.min(0.95, inst.blinkVal + delta * 12);
-    } else if (inst.blinkClosing) {
+    // "sleep" is Sanctuary's passive ragdoll physics mode, not a facial
+    // sleep state. Keep the eyes open and use the same natural blink cycle in
+    // every physics mode; otherwise every newly spawned ragdoll closes its eyes.
+    if (inst.blinkClosing) {
       inst.blinkVal = Math.min(0.95, inst.blinkVal + delta * 14);
       if (inst.blinkVal >= 0.94) {
         inst.blinkClosing = false;
@@ -7026,7 +7031,7 @@ export class SanctuaryPhysicsWorld {
     };
 
     // Use strictly the single non-overlapping blink closed state (never stack sleepy/smile/relaxed on closed eyelids)
-    const blinkCombined = isSleeping ? 0.95 : inst.blinkVal;
+    const blinkCombined = inst.blinkVal;
     applyChannel(life.blink, blinkCombined);
 
     if (!hasManualMoodOverride) {
