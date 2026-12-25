@@ -6842,7 +6842,12 @@ export class SanctuaryPhysicsWorld {
                 elapsed > inst.pushWakeUntil &&
                 clothContactBoost < 0.05));
           if (sleepRestingCalm) {
+            // Keep facial expressions and VRM Spring Bones running while the
+            // main ragdoll is settled. Skipping VRM.update() here is intentional
+            // (it would also update the humanoid), but skipping the spring-bone
+            // manager entirely freezes VRM hair/accessory motion at rest.
             inst.vrm.expressionManager?.update();
+            inst.vrm.springBoneManager?.update(delta);
           } else {
             inst.vrm.update(delta);
           }
