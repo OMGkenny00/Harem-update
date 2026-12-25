@@ -69,7 +69,6 @@ interface SanctuaryViewportProps {
   room: RoomState;
   onRoomChange: (updater: (prev: RoomState) => RoomState) => void;
   onTriggerImport: () => void;
-  onTriggerPairImport: () => void;
   onXrStatusChange: (status: XrSupportStatus) => void;
   onErrorNotice: (msg: string) => void;
 }
@@ -1183,9 +1182,7 @@ export const SanctuaryViewport = forwardRef<
       onTriggerImport: () => {
         propsRef.current.onTriggerImport();
       },
-      onTriggerPairImport: () => {
-        propsRef.current.onTriggerPairImport();
-      },
+
       onSelectInstance: (instanceId) => {
         if (engineRef.current) {
           engineRef.current.selectedInstanceId = instanceId;
