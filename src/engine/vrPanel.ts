@@ -25,6 +25,7 @@ export interface VrPanelCallbacks {
   onSpawnModel: (modelId: string) => void;
   onSelectPackageAsset: (instanceId: string, assetName: string) => void;
   onTriggerImport: () => void;
+  onTriggerPairImport: () => void;
   onSelectInstance: (instanceId: string) => void;
   onRemoveInstance: (instanceId: string) => void;
   onToggleItem: (instanceId: string, toggleId: string) => void;
@@ -475,6 +476,18 @@ export function createVrLeftHandMenu(
         '#0ea5e9',
         callbacks.onTriggerImport,
         21
+      );
+      drawBtn(
+        'import-paired-vrm-btn',
+        404,
+        contentTop,
+        592,
+        58,
+        '+ Import Combined Avatar (Body + Character VRM)',
+        false,
+        '#0284c7',
+        callbacks.onTriggerPairImport,
+        19
       );
 
       if (selected) {
