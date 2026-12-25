@@ -578,7 +578,7 @@ export async function importVrmBodyClothingPair(
     data: bodyData,
     // VandaCLO contributes wearable/clothing meshes; its duplicate body and
     // head geometry must not replace the primary body.
-    extraModels: [{ name: clothingName, format: 'vrm', data: clothingData, role: 'attachment' }],
+    extraModels: [{ name: clothingName, format: 'vrm', data: clothingData, role: 'clothing-attachment' }],
     auxFiles: {},
     addedAt: Date.now(),
   };
@@ -3460,7 +3460,8 @@ function attachExtraModelToPrimary(
   primaryRoot: THREE.Group,
   extraRoot: THREE.Group,
   extraName: string,
-  basePrimaryBones?: Map<string, THREE.Bone>
+  basePrimaryBones?: Map<string, THREE.Bone>,
+  preserveWearablesOnly = false
 ): void {
   primaryRoot.updateMatrixWorld(true);
   extraRoot.updateMatrixWorld(true);
@@ -3858,6 +3859,19 @@ function attachExtraModelToPrimary(
       // anatomical body meshes that occupy the same anatomical region as the
       // already-selected primary. The latter catches alternate FBX exports
       // whose body meshes have different names or vertex counts.
+      const materialNames = (Array.isArray((obj as THREE.Mesh).material)
+        ? (obj as THREE.Mesh).material
+        : [(obj as THREE.Mesh).material])
+        .filter(Boolean)
+        .map((material) => material.name || '');
+      const hasVrmClothingMaterial = materialNames.some((name) =>
+        /(?:^|[_\s])CLOTH(?:[_\s)]|$)/i.test(name)
+      );
+      const isWearableMesh =
+        hasVrmClothingMaterial ||
+        isWearableOutfitRegionMeshName(mName) ||
+        /shoe|boot|sock|stocking|glove|mitt|belt|hat|glass|necklace|choker|bracelet|ring|ribbon|bow|hair|wig|bang|braid|ponytail|ear|horn|tail|wing/i.test(mName);
+
       const isExactNamedMeshDuplicate =
         hasBounds &&
         primVc !== undefined &&
@@ -3923,7 +3937,11 @@ function attachExtraModelToPrimary(
           );
         });
 
-      if (isExactNamedMeshDuplicate || isOverlappingAnatomicalDuplicate) {
+      // A paired clothing VRM is not a second body candidate. Keep only
+      // meshes positively identified as garments/accessories; do not let
+      // anatomical overlap heuristics discard clothes that sit over the body.
+      const discardFromClothingSource = preserveWearablesOnly && !isWearableMesh;
+      if (isExactNamedMeshDuplicate || isOverlappingAnatomicalDuplicate && !preserveWearablesOnly || discardFromClothingSource) {
         duplicateMeshCount++;
         duplicateMeshSet.add(obj);
         if (isOverlappingAnatomicalDuplicate && !isExactNamedMeshDuplicate) {
@@ -4535,7 +4553,7 @@ export async function loadAvatarFromRecord(
     const attachmentParts = parsedParts.filter(
       (part) =>
         part !== primPart &&
-        part.role === 'attachment' &&
+        (part.role === 'attachment' || part.role === 'clothing-attachment') &&
         part.score >= 0
     );
     const orderedParts = [primPart, ...attachmentParts];
@@ -4645,7 +4663,8 @@ export async function loadAvatarFromRecord(
         innerRoot,
         part.root,
         part.name,
-        basePrimaryBones
+        basePrimaryBones,
+        part.role === 'clothing-attachment'
       );
 
       // Register any newly added canonical humanoid bones (e.g. Head from Head.fbx) so Hair/Glasses attach cleanly to them
