@@ -3859,11 +3859,15 @@ function attachExtraModelToPrimary(
       // anatomical body meshes that occupy the same anatomical region as the
       // already-selected primary. The latter catches alternate FBX exports
       // whose body meshes have different names or vertex counts.
-      const materialNames = (Array.isArray((obj as THREE.Mesh).material)
-        ? (obj as THREE.Mesh).material
-        : [(obj as THREE.Mesh).material])
-        .filter(Boolean)
-        .map((material) => material.name || '');
+      const meshMaterial = (obj as THREE.Mesh).material;
+      const materialList: THREE.Material[] = Array.isArray(meshMaterial)
+        ? meshMaterial
+        : meshMaterial
+          ? [meshMaterial as THREE.Material]
+          : [];
+      const materialNames = materialList.map(
+        (material: THREE.Material) => material.name || ''
+      );
       const hasVrmClothingMaterial = materialNames.some((name) =>
         /(?:^|[_\s])CLOTH(?:[_\s)]|$)/i.test(name)
       );
