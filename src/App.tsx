@@ -425,7 +425,7 @@ export default function App() {
           <div className="w-full max-w-lg space-y-5 rounded-2xl border border-white/10 bg-[#111522] p-6 text-white shadow-2xl">
             <div>
               <h2 className="text-lg font-bold">Import combined avatar</h2>
-              <p className="mt-1 text-sm text-slate-400">Choose the complete body VRM first, then the clothed character VRM. Sanctuary will use the body as the primary skeleton and attach the character's clothing, face and hair.</p>
+              <p className="mt-1 text-sm text-slate-400">Choose the complete body VRM first, then the clothed character VRM. Sanctuary will preserve the clothed character's rig, face, expressions and hair, then attach the complete body geometry to that rig.</p>
             </div>
             <label className="block space-y-2 text-sm">
               <span className="font-semibold text-sky-200">Body model (VandaBO)</span>
