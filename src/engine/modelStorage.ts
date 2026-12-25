@@ -572,7 +572,6 @@ export async function importVrmBodyClothingPair(
     id: `vrm_pair_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     name: `${clothingName} + Body`,
     format: 'vrm',
-    sourcePackage: clothingName,
     primaryAssetName: clothingName,
     primaryAssetRole: 'body-candidate',
     data: clothingData,
@@ -4428,7 +4427,7 @@ export async function loadAvatarFromRecord(
       role: UnityPackageModelRole;
     }[] = [];
 
-    const packageIdentity = record.sourcePackage ?? record.name;
+    const packageIdentity = record.sourcePackage ?? record.primaryAssetName ?? record.name;
     const first = await parseSingleSubModel(record.format, record.data, manager, false);
     const firstPartName = record.primaryAssetName ?? record.name;
     const firstScore = scoreHumanoidSkeleton(
