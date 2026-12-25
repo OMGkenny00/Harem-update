@@ -1005,11 +1005,13 @@ export const SanctuaryViewport = forwardRef<
       );
     };
 
+    const lastToggleDiagnosticAt = new Map<string, number>();
     const applyToggleNumericValue = (
       inst: PhysicsCharacterInstance,
       it: ModelToggleItem,
       rawValue: number
     ) => {
+      const previousValue = it.value;
       applyToggleItemValueToScene(
         it,
         rawValue,
@@ -1017,6 +1019,59 @@ export const SanctuaryViewport = forwardRef<
         inst.blendshapesById,
         inst.vrm
       );
+
+      // Capture real user-facing toggle outcomes. Sliders can emit many
+      // pointer updates, so throttle each instance/control pair.
+      const now = performance.now();
+      const diagnosticKey = `${inst.instanceId}:${it.id}`;
+      const lastLoggedAt = lastToggleDiagnosticAt.get(diagnosticKey) ?? 0;
+      const valueChanged = Math.abs(it.value - previousValue) >= 0.01;
+      if (!valueChanged || now - lastLoggedAt < 200) return;
+      lastToggleDiagnosticAt.set(diagnosticKey, now);
+
+      let matchedMeshCount = 0;
+      let matchedBlendshapeCount = 0;
+      let matchedExpressionCount = 0;
+      if (it.vrcTargets?.length) {
+        for (const target of it.vrcTargets) {
+          if (target.type === 'mesh') {
+            matchedMeshCount += inst.meshesById.get(`mesh:${target.targetName}`)?.length ?? 0;
+          } else {
+            const bindings = inst.blendshapesById.get(`bs:${target.targetName}`) ?? [];
+            matchedBlendshapeCount += bindings.length;
+            if (bindings.length === 0 && !target.rendererName &&
+              inst.vrm?.expressionManager?.expressions.some(
+                (expression) => expression.expressionName === target.targetName
+              )) {
+              matchedExpressionCount += 1;
+            }
+          }
+        }
+      } else if (it.kind === 'mesh') {
+        matchedMeshCount = inst.meshesById.get(it.id)?.length ?? 0;
+      } else if (it.kind === 'blendshape') {
+        matchedBlendshapeCount = inst.blendshapesById.get(it.id)?.length ?? 0;
+      } else if (it.kind === 'expression') {
+        matchedExpressionCount = inst.vrm?.expressionManager?.expressions.some(
+          (expression) => expression.expressionName === it.targetName
+        ) ? 1 : 0;
+      }
+
+      logDiagnostic('info', 'avatar-toggle', 'Avatar toggle value applied', {
+        instanceId: inst.instanceId,
+        modelId: inst.modelId,
+        toggleId: it.id,
+        label: it.label,
+        kind: it.kind,
+        category: it.category,
+        value: Number(it.value.toFixed(3)),
+        matchedMeshCount,
+        matchedBlendshapeCount,
+        matchedExpressionCount,
+        unresolvedTargetCount: it.vrcTargets?.length
+          ? Math.max(0, it.vrcTargets.length - matchedMeshCount - matchedBlendshapeCount - matchedExpressionCount)
+          : (matchedMeshCount + matchedBlendshapeCount + matchedExpressionCount) > 0 ? 0 : 1,
+      });
     };
 
     const applyToggleWithExclusivity = (
