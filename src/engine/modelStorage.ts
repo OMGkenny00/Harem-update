@@ -2397,7 +2397,7 @@ function classifyToggleCategory(
     return 'expressions';
   }
   if (
-    /(?:shirt|\btop\b|\btops\b|blouse|sweater|hoodie|jacket|coat|skirt|pants|shorts|jeans|dress|kimono|yukata|hakama|uniform|swim|socks|kneesocks|thighhigh|stocking|tights|shoe|boot|heel|sandal|slipper|glove|sleeve|belt|apron|corset|vest|outfit|costume|cloth|garment|cardigan|necktie|\btie\b|scarf|cape|cloak|cuff|lace|bodysuit|blazer|leotard|collar|camisole|parka|overcoat|legwarmer|衣装|服|制服|ワンピ|スカート|ズボン|靴|ブーツ|ソックス|ニーソ|タイツ|手袋|コート|ジャケット|パーカー|シャツ|エプロン|着物|浴衣)/i.test(
+    /(?:shirt|\btop\b|\btops\b|bottoms|blouse|sweater|hoodie|jacket|coat|skirt|pants|shorts|jeans|dress|kimono|yukata|hakama|uniform|swim|socks|kneesocks|thighhigh|stocking|tights|shoe|boot|heel|sandal|slipper|glove|sleeve|belt|apron|corset|vest|outfit|costume|cloth|garment|cardigan|necktie|\btie\b|scarf|cape|cloak|cuff|lace|bodysuit|blazer|leotard|collar|camisole|parka|overcoat|legwarmer|衣装|服|制服|ワンピ|スカート|ズボン|靴|ブーツ|ソックス|ニーソ|タイツ|手袋|コート|ジャケット|パーカー|シャツ|エプロン|着物|浴衣)/i.test(
       rawName
     )
   ) {
@@ -5106,24 +5106,46 @@ export async function loadAvatarFromRecord(
   const isUsefulFallbackSlider = (name: string): boolean =>
     !isLipSyncOrMicroTrackingShape(name) && !isInternalShrinkOrFitShape(name);
 
-  const isCoreAnatomicalMesh = (name: string): boolean => {
+  const getVrmClothingMaterialName = (obj: THREE.Object3D): string | null => {
+    const mesh = obj as THREE.Mesh;
+    const materials = Array.isArray(mesh.material)
+      ? mesh.material
+      : mesh.material
+        ? [mesh.material]
+        : [];
+    return materials.find((material) => /(?:^|[_\s])CLOTH(?:[_\s)]|$)/i.test(material.name))
+      ?.name ?? null;
+  };
+
+  const getVrmClothingLabel = (materialName: string): string => {
+    const label = materialName
+      .replace(/\s*\(Instance\).*$/i, '')
+      .replace(/^N\d+_\d+_\d+_/i, '')
+      .replace(/_CLOTH.*$/i, '')
+      .replace(/_\d+$/i, '')
+      .replace(/[_-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return cleanLabel(label) || 'Clothing';
+  };
+
+  const isCoreAnatomicalMesh = (name: string, obj?: THREE.Object3D): boolean => {
     const trimmed = name.trim();
     if (/headband|headset|headphone/i.test(trimmed)) return false;
+    if (obj && getVrmClothingMaterialName(obj)) return false;
+    if (/^body_\(merged\)_\d+$/i.test(trimmed)) return false;
+    if (/^face_\(merged\)(?:_\d+)?$/i.test(trimmed)) return true;
 
-    // VRM exporters commonly split one anatomical surface into material
-    // primitives and name them "Body_(merged)_3", "Face_(merged)_4", etc.
-    // These are still body/face renderers, not wearable toggles.
     const canonical = trimmed
-      .replace(/[._\s-]*\(?merged\)?(?:[._\s-]*\d+)?$/i, '')
+      .replace(/[._\s-]*\(?merged\)?$/i, '')
       .replace(/[._\s-]*\d+$/i, '')
       .trim();
     if (/^(?:body|base(?:_?body)?|face|head|eyelash(?:es)?|eyebrow(?:s)?|eyes?|eye_?(?:l|r|left|right)|eyeball(?:s)?|teeth|tongue|gums|cornea|tear(?:line)?|highlight)$/i.test(canonical)) {
       return true;
     }
     return (
-      /^(?:body|base(?:_?body)?|face|head|eyelash(?:es)?|eyebrow(?:s)?|eyes?|eye_?(?:l|r|left|right)|eyeball(?:s)?|teeth|tongue|gums|cornea|tear(?:line)?|highlight)(?:[._\s-]*(?:\d+|mesh))?$/i.test(
-        trimmed
-      ) || /(?:^|[._\s-])(?:body|face|head)(?:[._\s-]*(?:\d+|mesh|geo))?$/i.test(trimmed)
+      /^(?:body|base(?:_?body)?|face|head|eyelash(?:es)?|eyebrow(?:s)?|eyes?|eye_?(?:l|r|left|right)|eyeball(?:s)?|teeth|tongue|gums|cornea|tear(?:line)?|highlight)(?:[._\s-]*(?:\d+|mesh))?$/i.test(trimmed) ||
+      /(?:^|[._\s-])(?:body|face|head)(?:[._\s-]*(?:\d+|mesh|geo))?$/i.test(trimmed)
     );
   };
 
@@ -5153,7 +5175,7 @@ export async function loadAvatarFromRecord(
         if (
           isHiddenByNodeOrAncestor &&
           !hasActiveOverride &&
-          !isCoreAnatomicalMesh(rawName)
+          !isCoreAnatomicalMesh(rawName, obj)
         ) {
           obj.visible = false;
         }
@@ -5419,20 +5441,56 @@ export async function loadAvatarFromRecord(
     });
   }
 
-  // Add remaining toggleable VRChat wearable/accessory/NSFW meshes not already covered by VRC controls
+  // Add remaining toggleable VRChat/VRM wearable/accessory meshes not already covered by VRC controls.
+  // VRoid emits Body_(merged)_N renderer sections; material names identify garments.
   const skipCoreBody = allMeshesForCount.length > 4;
+  const fallbackToggleGroups = new Map<string, {
+    objects: THREE.Object3D[];
+    rawName: string;
+    displayName: string;
+    category: ToggleCategory;
+    isVrmClothing: boolean;
+  }>();
   meshesById.forEach((objs, meshId) => {
     if (coveredMeshIds.has(meshId)) return;
-    const rawName = objs[0].name || meshId.slice(5);
-    if (skipCoreBody && isCoreAnatomicalMesh(rawName)) return;
+    const representative = objs[0];
+    const rawName = representative.name || meshId.slice(5);
+    if (skipCoreBody && isCoreAnatomicalMesh(rawName, representative)) return;
 
-    const visible = objs[0].visible;
+    const clothingMaterialName = getVrmClothingMaterialName(representative);
+    const displayName = clothingMaterialName
+      ? getVrmClothingLabel(clothingMaterialName)
+      : cleanLabel(rawName) || rawName;
+    const category = clothingMaterialName
+      ? classifyToggleCategory('mesh', clothingMaterialName)
+      : classifyToggleCategory('mesh', rawName);
+    const toggleId = clothingMaterialName
+      ? `mesh:vrm-clothing:${normalizeMatKey(displayName)}`
+      : meshId;
+    let group = fallbackToggleGroups.get(toggleId);
+    if (!group) {
+      group = {
+        objects: [],
+        rawName,
+        displayName,
+        category,
+        isVrmClothing: Boolean(clothingMaterialName),
+      };
+      fallbackToggleGroups.set(toggleId, group);
+    }
+    for (const obj of objs) {
+      if (!group.objects.includes(obj)) group.objects.push(obj);
+    }
+  });
+  fallbackToggleGroups.forEach((group, toggleId) => {
+    if (group.isVrmClothing) meshesById.set(toggleId, group.objects);
+    const visible = group.objects.every((obj) => obj.visible);
     toggles.push({
-      id: meshId,
+      id: toggleId,
       kind: 'mesh',
-      category: classifyToggleCategory('mesh', rawName),
-      label: cleanLabel(rawName) || rawName,
-      targetName: rawName,
+      category: group.category,
+      label: group.displayName,
+      targetName: group.rawName,
       active: visible,
       value: visible ? 1 : 0,
       supportsSlider: false,

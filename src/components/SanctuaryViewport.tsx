@@ -1455,6 +1455,7 @@ export const SanctuaryViewport = forwardRef<
     >();
     const menuDragControllers = new Set<number>();
     const connectedControllers = new Set<number>();
+    const controllerGripSpaces: (THREE.Group | null)[] = [null, null];
     const prevCtrlPos = [new THREE.Vector3(), new THREE.Vector3()];
     const hasPrevCtrlPos = [false, false];
     const ctrlVel = [new THREE.Vector3(), new THREE.Vector3()];
@@ -1576,6 +1577,12 @@ export const SanctuaryViewport = forwardRef<
 
     const setupController = (index: number) => {
       const ctrl = renderer.xr.getController(index);
+      // The target-ray space is offset for pointing. Use the actual grip space
+      // for physical contact probes so touching the avatar matches the user's
+      // controller/hand position rather than the forward pointer origin.
+      const grip = renderer.xr.getControllerGrip(index);
+      controllerGripSpaces[index] = grip;
+      cameraRig.add(grip);
       const line = new THREE.Line(rayGeo, rayMat);
       ctrl.add(line);
 
@@ -2241,8 +2248,10 @@ export const SanctuaryViewport = forwardRef<
               hasPrevCtrlPos[idx] = false;
               continue;
             }
-            const ctrl = renderer.xr.getController(idx);
-            _rayOrigin.setFromMatrixPosition(ctrl.matrixWorld);
+            const grip = controllerGripSpaces[idx];
+            if (!grip) continue;
+            grip.updateMatrixWorld(true);
+            _rayOrigin.setFromMatrixPosition(grip.matrixWorld);
             if (_rayOrigin.lengthSq() < 1e-6) continue;
             if (hasPrevCtrlPos[idx] && safeInvDt > 0) {
               ctrlVel[idx].subVectors(_rayOrigin, prevCtrlPos[idx]).multiplyScalar(safeInvDt);
@@ -2256,7 +2265,7 @@ export const SanctuaryViewport = forwardRef<
               id: `ctrl-${idx}`,
               pos: prevCtrlPos[idx],
               vel: ctrlVel[idx],
-              radius: 0.078,
+              radius: 0.09,
             });
           }
         } else if (altPushActive && !isMouseGrabbing) {
