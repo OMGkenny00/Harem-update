@@ -2703,6 +2703,7 @@ export class SanctuaryPhysicsWorld {
     const vrmSpringManager = asset.vrm?.springBoneManager as
       | { joints?: Set<{ bone?: THREE.Object3D }> }
       | undefined;
+    const vrmSpringBoneJoints = Array.from(vrmSpringManager?.joints ?? []);
     logDiagnostic('info', 'secondary-physics', 'Avatar secondary physics discovery completed', {
       modelId,
       modelName: name,
@@ -2723,7 +2724,11 @@ export class SanctuaryPhysicsWorld {
       })),
       unityPhysBoneRootCount: asset.physBoneNames?.length ?? 0,
       unityPhysBoneConstraintCount: asset.unityConstraints?.physBones?.length ?? 0,
-      vrmSpringBoneJointCount: vrmSpringManager?.joints?.size ?? 0,
+      vrmSpringBoneJointCount: vrmSpringBoneJoints.length,
+      vrmSpringBoneJointSamples: vrmSpringBoneJoints.slice(0, 40).map((joint) => ({
+        bone: joint.bone?.name ?? null,
+        parent: joint.bone?.parent?.name ?? null,
+      })),
       breastBoneCentersFound: { left: Boolean(breastBonePts.left), right: Boolean(breastBonePts.right) },
       calibratedBoobSizeScale: Number(boobSizeScale.toFixed(3)),
     });
