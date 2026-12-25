@@ -587,7 +587,7 @@ export async function importVrmBodyClothingPair(
     primaryCharacterModel: { name: clothingName, bytes: clothingData.byteLength },
     attachedBodyModel: { name: bodyName, bytes: bodyData.byteLength },
     primaryRole: record.primaryAssetRole,
-    attachmentRole: record.extraModels[0].role,
+    attachmentRole: record.extraModels?.[0]?.role ?? 'attachment',
   });
   onProgress?.('Paired avatar imported.', 100);
   return record;
