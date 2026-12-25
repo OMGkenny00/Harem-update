@@ -13,7 +13,7 @@ export type CharacterPhysicsMode =
 
 export type ImportedModelFormat = 'vrm' | 'glb' | 'fbx';
 
-export type UnityPackageModelRole = 'body-candidate' | 'attachment' | 'optional';
+export type UnityPackageModelRole = 'body-candidate' | 'attachment' | 'clothing-attachment' | 'optional';
 
 export interface ExtraSubModel {
   name: string;

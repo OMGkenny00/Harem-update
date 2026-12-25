@@ -570,21 +570,24 @@ export async function importVrmBodyClothingPair(
   const clothingName = stripExt(clothingFile.name);
   const record: ImportedModelRecord = {
     id: `vrm_pair_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-    name: `${clothingName} + Body`,
+    name: `${bodyName} + ${clothingName}`,
     format: 'vrm',
-    primaryAssetName: clothingName,
+    // VandaBO is the authoritative body and humanoid skeleton.
+    primaryAssetName: bodyName,
     primaryAssetRole: 'body-candidate',
-    data: clothingData,
-    extraModels: [{ name: bodyName, format: 'vrm', data: bodyData, role: 'attachment' }],
+    data: bodyData,
+    // VandaCLO contributes wearable/clothing meshes; its duplicate body and
+    // head geometry must not replace the primary body.
+    extraModels: [{ name: clothingName, format: 'vrm', data: clothingData, role: 'clothing-attachment' }],
     auxFiles: {},
     addedAt: Date.now(),
   };
   onProgress?.('Saving paired avatar to library...', 88);
   await saveStoredModel(record);
-  logDiagnostic('info', 'model-merge', 'Paired VRM avatar stored with explicit body and clothing roles', {
+  logDiagnostic('info', 'model-merge', 'Paired VRM avatar stored with body-only VRM as primary and clothing VRM as attachment', {
     modelId: record.id,
-    primaryCharacterModel: { name: clothingName, bytes: clothingData.byteLength },
-    attachedBodyModel: { name: bodyName, bytes: bodyData.byteLength },
+    primaryBodyModel: { name: bodyName, bytes: bodyData.byteLength },
+    attachedClothingModel: { name: clothingName, bytes: clothingData.byteLength },
     primaryRole: record.primaryAssetRole,
     attachmentRole: record.extraModels?.[0]?.role ?? 'attachment',
   });
@@ -3457,7 +3460,8 @@ function attachExtraModelToPrimary(
   primaryRoot: THREE.Group,
   extraRoot: THREE.Group,
   extraName: string,
-  basePrimaryBones?: Map<string, THREE.Bone>
+  basePrimaryBones?: Map<string, THREE.Bone>,
+  preserveWearablesOnly = false
 ): void {
   primaryRoot.updateMatrixWorld(true);
   extraRoot.updateMatrixWorld(true);
@@ -3855,6 +3859,23 @@ function attachExtraModelToPrimary(
       // anatomical body meshes that occupy the same anatomical region as the
       // already-selected primary. The latter catches alternate FBX exports
       // whose body meshes have different names or vertex counts.
+      const meshMaterial = (obj as THREE.Mesh).material;
+      const materialList: THREE.Material[] = Array.isArray(meshMaterial)
+        ? meshMaterial
+        : meshMaterial
+          ? [meshMaterial as THREE.Material]
+          : [];
+      const materialNames = materialList.map(
+        (material: THREE.Material) => material.name || ''
+      );
+      const hasVrmClothingMaterial = materialNames.some((name) =>
+        /(?:^|[_\s])CLOTH(?:[_\s)]|$)/i.test(name)
+      );
+      const isWearableMesh =
+        hasVrmClothingMaterial ||
+        isWearableOutfitRegionMeshName(mName) ||
+        /shoe|boot|sock|stocking|glove|mitt|belt|hat|glass|necklace|choker|bracelet|ring|ribbon|bow|hair|wig|bang|braid|ponytail|ear|horn|tail|wing/i.test(mName);
+
       const isExactNamedMeshDuplicate =
         hasBounds &&
         primVc !== undefined &&
@@ -3920,7 +3941,11 @@ function attachExtraModelToPrimary(
           );
         });
 
-      if (isExactNamedMeshDuplicate || isOverlappingAnatomicalDuplicate) {
+      // A paired clothing VRM is not a second body candidate. Keep only
+      // meshes positively identified as garments/accessories; do not let
+      // anatomical overlap heuristics discard clothes that sit over the body.
+      const discardFromClothingSource = preserveWearablesOnly && !isWearableMesh;
+      if (isExactNamedMeshDuplicate || isOverlappingAnatomicalDuplicate && !preserveWearablesOnly || discardFromClothingSource) {
         duplicateMeshCount++;
         duplicateMeshSet.add(obj);
         if (isOverlappingAnatomicalDuplicate && !isExactNamedMeshDuplicate) {
@@ -4532,7 +4557,7 @@ export async function loadAvatarFromRecord(
     const attachmentParts = parsedParts.filter(
       (part) =>
         part !== primPart &&
-        part.role === 'attachment' &&
+        (part.role === 'attachment' || part.role === 'clothing-attachment') &&
         part.score >= 0
     );
     const orderedParts = [primPart, ...attachmentParts];
@@ -4642,7 +4667,8 @@ export async function loadAvatarFromRecord(
         innerRoot,
         part.root,
         part.name,
-        basePrimaryBones
+        basePrimaryBones,
+        part.role === 'clothing-attachment'
       );
 
       // Register any newly added canonical humanoid bones (e.g. Head from Head.fbx) so Hair/Glasses attach cleanly to them
