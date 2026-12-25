@@ -1032,18 +1032,24 @@ export const SanctuaryViewport = forwardRef<
       let matchedMeshCount = 0;
       let matchedBlendshapeCount = 0;
       let matchedExpressionCount = 0;
+      let resolvedTargetCount = 0;
       if (it.vrcTargets?.length) {
         for (const target of it.vrcTargets) {
           if (target.type === 'mesh') {
-            matchedMeshCount += inst.meshesById.get(`mesh:${target.targetName}`)?.length ?? 0;
+            const count = inst.meshesById.get(`mesh:${target.targetName}`)?.length ?? 0;
+            matchedMeshCount += count;
+            if (count > 0) resolvedTargetCount += 1;
           } else {
             const bindings = inst.blendshapesById.get(`bs:${target.targetName}`) ?? [];
             matchedBlendshapeCount += bindings.length;
-            if (bindings.length === 0 && !target.rendererName &&
+            if (bindings.length > 0) {
+              resolvedTargetCount += 1;
+            } else if (!target.rendererName &&
               inst.vrm?.expressionManager?.expressions.some(
                 (expression) => expression.expressionName === target.targetName
               )) {
               matchedExpressionCount += 1;
+              resolvedTargetCount += 1;
             }
           }
         }
@@ -1069,7 +1075,7 @@ export const SanctuaryViewport = forwardRef<
         matchedBlendshapeCount,
         matchedExpressionCount,
         unresolvedTargetCount: it.vrcTargets?.length
-          ? Math.max(0, it.vrcTargets.length - matchedMeshCount - matchedBlendshapeCount - matchedExpressionCount)
+          ? Math.max(0, it.vrcTargets.length - resolvedTargetCount)
           : (matchedMeshCount + matchedBlendshapeCount + matchedExpressionCount) > 0 ? 0 : 1,
       });
     };
