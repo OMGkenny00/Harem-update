@@ -399,7 +399,6 @@ export default function App() {
         room={room}
         onRoomChange={setRoom}
         onTriggerImport={() => fileInputRef.current?.click()}
-        onTriggerPairImport={() => setShowPairImport(true)}
         onXrStatusChange={(status) => {
           setXrStatus(status);
           logDiagnostic('info', 'xr', 'WebXR support status changed', status);
@@ -410,7 +409,7 @@ export default function App() {
         }}
       />
 
-      {showPairImport && (
+      {showPairImport && !inSession && !startLoading && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-5 backdrop-blur-sm">
           <div className="w-full max-w-lg space-y-5 rounded-2xl border border-white/10 bg-[#111522] p-6 text-white shadow-2xl">
             <div>
@@ -638,6 +637,16 @@ export default function App() {
                     <span>
                       {importing ? 'Importing...' : 'Import VRM / .unitypackage'}
                     </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={importing || startLoading || inSession}
+                    onClick={() => setShowPairImport(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600/90 hover:bg-sky-500 px-3 py-1.5 text-xs font-semibold text-white transition-colors cursor-pointer disabled:opacity-50"
+                    title="Import and combine a body-only VRM with a clothed character VRM"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    <span>Import Combined Avatar</span>
                   </button>
                 </div>
               </div>
