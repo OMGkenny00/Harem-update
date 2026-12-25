@@ -5109,6 +5109,17 @@ export async function loadAvatarFromRecord(
   const isCoreAnatomicalMesh = (name: string): boolean => {
     const trimmed = name.trim();
     if (/headband|headset|headphone/i.test(trimmed)) return false;
+
+    // VRM exporters commonly split one anatomical surface into material
+    // primitives and name them "Body_(merged)_3", "Face_(merged)_4", etc.
+    // These are still body/face renderers, not wearable toggles.
+    const canonical = trimmed
+      .replace(/[._\s-]*\(?merged\)?(?:[._\s-]*\d+)?$/i, '')
+      .replace(/[._\s-]*\d+$/i, '')
+      .trim();
+    if (/^(?:body|base(?:_?body)?|face|head|eyelash(?:es)?|eyebrow(?:s)?|eyes?|eye_?(?:l|r|left|right)|eyeball(?:s)?|teeth|tongue|gums|cornea|tear(?:line)?|highlight)$/i.test(canonical)) {
+      return true;
+    }
     return (
       /^(?:body|base(?:_?body)?|face|head|eyelash(?:es)?|eyebrow(?:s)?|eyes?|eye_?(?:l|r|left|right)|eyeball(?:s)?|teeth|tongue|gums|cornea|tear(?:line)?|highlight)(?:[._\s-]*(?:\d+|mesh))?$/i.test(
         trimmed
