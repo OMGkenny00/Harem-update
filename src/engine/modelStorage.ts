@@ -545,6 +545,54 @@ export async function importModelFiles(
   return imported;
 }
 
+
+/**
+ * Store a deterministic two-VRM composition: the body-only VRM is the primary
+ * humanoid rig and the clothed VRM is attached as wearable geometry.
+ */
+export async function importVrmBodyClothingPair(
+  bodyFile: File,
+  clothingFile: File,
+  onProgress?: (message: string, percent?: number) => void
+): Promise<ImportedModelRecord> {
+  const extension = (file: File) => file.name.split('.').pop()?.toLowerCase();
+  if (extension(bodyFile) !== 'vrm' || extension(clothingFile) !== 'vrm') {
+    throw new Error('Both paired avatar files must be VRM files.');
+  }
+  if (bodyFile === clothingFile || bodyFile.size === 0 || clothingFile.size === 0) {
+    throw new Error('Choose two different, non-empty VRM files.');
+  }
+  onProgress?.('Reading body model...', 12);
+  const bodyData = await bodyFile.arrayBuffer();
+  onProgress?.('Reading clothing and character model...', 42);
+  const clothingData = await clothingFile.arrayBuffer();
+  const bodyName = stripExt(bodyFile.name);
+  const clothingName = stripExt(clothingFile.name);
+  const record: ImportedModelRecord = {
+    id: `vrm_pair_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    name: `${clothingName} + Body`,
+    format: 'vrm',
+    sourcePackage: bodyName,
+    primaryAssetName: bodyName,
+    primaryAssetRole: 'body-candidate',
+    data: bodyData,
+    extraModels: [{ name: clothingName, format: 'vrm', data: clothingData, role: 'attachment' }],
+    auxFiles: {},
+    addedAt: Date.now(),
+  };
+  onProgress?.('Saving paired avatar to library...', 88);
+  await saveStoredModel(record);
+  logDiagnostic('info', 'model-merge', 'Paired VRM avatar stored with explicit body and clothing roles', {
+    modelId: record.id,
+    bodyModel: { name: bodyName, bytes: bodyData.byteLength },
+    clothingModel: { name: clothingName, bytes: clothingData.byteLength },
+    primaryRole: record.primaryAssetRole,
+    attachmentRole: record.extraModels[0].role,
+  });
+  onProgress?.('Paired avatar imported.', 100);
+  return record;
+}
+
 function parseUnityMaterialYaml(
   yamlText: string,
   guidToTexKey: Map<string, string>
