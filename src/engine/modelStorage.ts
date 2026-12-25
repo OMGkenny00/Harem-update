@@ -572,11 +572,11 @@ export async function importVrmBodyClothingPair(
     id: `vrm_pair_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     name: `${clothingName} + Body`,
     format: 'vrm',
-    sourcePackage: bodyName,
-    primaryAssetName: bodyName,
+    sourcePackage: clothingName,
+    primaryAssetName: clothingName,
     primaryAssetRole: 'body-candidate',
-    data: bodyData,
-    extraModels: [{ name: clothingName, format: 'vrm', data: clothingData, role: 'attachment' }],
+    data: clothingData,
+    extraModels: [{ name: bodyName, format: 'vrm', data: bodyData, role: 'attachment' }],
     auxFiles: {},
     addedAt: Date.now(),
   };
@@ -584,8 +584,8 @@ export async function importVrmBodyClothingPair(
   await saveStoredModel(record);
   logDiagnostic('info', 'model-merge', 'Paired VRM avatar stored with explicit body and clothing roles', {
     modelId: record.id,
-    bodyModel: { name: bodyName, bytes: bodyData.byteLength },
-    clothingModel: { name: clothingName, bytes: clothingData.byteLength },
+    primaryCharacterModel: { name: clothingName, bytes: clothingData.byteLength },
+    attachedBodyModel: { name: bodyName, bytes: bodyData.byteLength },
     primaryRole: record.primaryAssetRole,
     attachmentRole: record.extraModels[0].role,
   });
