@@ -1,4 +1,4 @@
-import { VRM, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+|shirt|\\btop\\b|\\btops\\b|bottoms|blouse|import { VRM, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import { ungzip } from 'pako';
 import * as THREE from 'three';
 import { logDiagnostic } from './diagnostics';
@@ -5454,6 +5454,13 @@ export async function loadAvatarFromRecord(
   // VRoid commonly emits separate SkinnedMesh renderers named Body_(merged)_1,
   // Body_(merged)_2, etc. The material names identify the actual clothing item.
   const skipCoreBody = allMeshesForCount.length > 4;
+  const fallbackToggleGroups = new Map<string, {
+    objects: THREE.Object3D[];
+    rawName: string;
+    displayName: string;
+    category: ToggleCategory;
+    isVrmClothing: boolean;
+  }>();
   meshesById.forEach((objs, meshId) => {
     if (coveredMeshIds.has(meshId)) return;
     const representative = objs[0];
@@ -5467,13 +5474,39 @@ export async function loadAvatarFromRecord(
     const category = clothingMaterialName
       ? classifyToggleCategory('mesh', clothingMaterialName)
       : classifyToggleCategory('mesh', rawName);
-    const visible = objs.every((obj) => obj.visible);
+    // Material primitives that belong to the same named VRoid garment (e.g.
+    // the two Shoes material sections) should be controlled by one toggle.
+    const toggleId = clothingMaterialName
+      ? `mesh:vrm-clothing:${normalizeMatKey(displayName)}`
+      : meshId;
+    let group = fallbackToggleGroups.get(toggleId);
+    if (!group) {
+      group = {
+        objects: [],
+        rawName,
+        displayName,
+        category,
+        isVrmClothing: Boolean(clothingMaterialName),
+      };
+      fallbackToggleGroups.set(toggleId, group);
+    }
+    for (const obj of objs) {
+      if (!group.objects.includes(obj)) group.objects.push(obj);
+    }
+  });
+  fallbackToggleGroups.forEach((group, toggleId) => {
+    if (group.isVrmClothing) {
+      // Register the grouped id so the normal toggle application path can
+      // switch every renderer belonging to this garment together.
+      meshesById.set(toggleId, group.objects);
+    }
+    const visible = group.objects.every((obj) => obj.visible);
     toggles.push({
-      id: meshId,
+      id: toggleId,
       kind: 'mesh',
-      category,
-      label: displayName,
-      targetName: rawName,
+      category: group.category,
+      label: group.displayName,
+      targetName: group.rawName,
       active: visible,
       value: visible ? 1 : 0,
       supportsSlider: false,
