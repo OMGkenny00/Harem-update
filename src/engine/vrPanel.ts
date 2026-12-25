@@ -25,7 +25,6 @@ export interface VrPanelCallbacks {
   onSpawnModel: (modelId: string) => void;
   onSelectPackageAsset: (instanceId: string, assetName: string) => void;
   onTriggerImport: () => void;
-  onTriggerPairImport: () => void;
   onSelectInstance: (instanceId: string) => void;
   onRemoveInstance: (instanceId: string) => void;
   onToggleItem: (instanceId: string, toggleId: string) => void;
@@ -465,30 +464,8 @@ export function createVrLeftHandMenu(
     const contentTop = spawned.length > 0 ? 206 : 156;
 
     if (currentTab === 'spawn') {
-      drawBtn(
-        'import-btn',
-        28,
-        contentTop,
-        360,
-        58,
-        '+ Import VRM / .unitypackage',
-        false,
-        '#0ea5e9',
-        callbacks.onTriggerImport,
-        21
-      );
-      drawBtn(
-        'import-paired-vrm-btn',
-        404,
-        contentTop,
-        592,
-        58,
-        '+ Import Combined Avatar (Body + Character VRM)',
-        false,
-        '#0284c7',
-        callbacks.onTriggerPairImport,
-        19
-      );
+
+
 
       if (selected) {
         drawBtn(
