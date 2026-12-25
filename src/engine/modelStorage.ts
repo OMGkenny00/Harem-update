@@ -2397,7 +2397,7 @@ function classifyToggleCategory(
     return 'expressions';
   }
   if (
-    /(?:shirt|\btop\b|\btops\b|blouse|sweater|hoodie|jacket|coat|skirt|pants|shorts|jeans|dress|kimono|yukata|hakama|uniform|swim|socks|kneesocks|thighhigh|stocking|tights|shoe|boot|heel|sandal|slipper|glove|sleeve|belt|apron|corset|vest|outfit|costume|cloth|garment|cardigan|necktie|\btie\b|scarf|cape|cloak|cuff|lace|bodysuit|blazer|leotard|collar|camisole|parka|overcoat|legwarmer|衣装|服|制服|ワンピ|スカート|ズボン|靴|ブーツ|ソックス|ニーソ|タイツ|手袋|コート|ジャケット|パーカー|シャツ|エプロン|着物|浴衣)/i.test(
+    /(?:shirt|\btop\b|\btops\b|bottoms|blouse|sweater|hoodie|jacket|coat|skirt|pants|shorts|jeans|dress|kimono|yukata|hakama|uniform|swim|socks|kneesocks|thighhigh|stocking|tights|shoe|boot|heel|sandal|slipper|glove|sleeve|belt|apron|corset|vest|outfit|costume|cloth|garment|cardigan|necktie|\btie\b|scarf|cape|cloak|cuff|lace|bodysuit|blazer|leotard|collar|camisole|parka|overcoat|legwarmer|衣装|服|制服|ワンピ|スカート|ズボン|靴|ブーツ|ソックス|ニーソ|タイツ|手袋|コート|ジャケット|パーカー|シャツ|エプロン|着物|浴衣)/i.test(
       rawName
     )
   ) {
