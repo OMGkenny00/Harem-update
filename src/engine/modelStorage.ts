@@ -1,4 +1,4 @@
-|shirt|\\btop\\b|\\btops\\b|bottoms|blouse|import { VRM, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+import { VRM, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import { ungzip } from 'pako';
 import * as THREE from 'three';
 import { logDiagnostic } from './diagnostics';
@@ -5132,15 +5132,7 @@ export async function loadAvatarFromRecord(
   const isCoreAnatomicalMesh = (name: string, obj?: THREE.Object3D): boolean => {
     const trimmed = name.trim();
     if (/headband|headset|headphone/i.test(trimmed)) return false;
-
-    // VRoid exports clothing as Body_(merged)_N renderer sections. Their
-    // material names carry the reliable semantic label (e.g. Shoes, Tops,
-    // Bottoms) and must win over the generic renderer name.
     if (obj && getVrmClothingMaterialName(obj)) return false;
-
-    // The unnumbered Body_(merged) renderer is the actual body surface.
-    // Numbered Body_(merged)_N renderers can be clothing and are not assumed
-    // to be anatomical without inspecting their material.
     if (/^body_\(merged\)_\d+$/i.test(trimmed)) return false;
     if (/^face_\(merged\)(?:_\d+)?$/i.test(trimmed)) return true;
 
@@ -5152,9 +5144,8 @@ export async function loadAvatarFromRecord(
       return true;
     }
     return (
-      /^(?:body|base(?:_?body)?|face|head|eyelash(?:es)?|eyebrow(?:s)?|eyes?|eye_?(?:l|r|left|right)|eyeball(?:s)?|teeth|tongue|gums|cornea|tear(?:line)?|highlight)(?:[._\s-]*(?:\d+|mesh))?$/i.test(
-        trimmed
-      ) || /(?:^|[._\s-])(?:body|face|head)(?:[._\s-]*(?:\d+|mesh|geo))?$/i.test(trimmed)
+      /^(?:body|base(?:_?body)?|face|head|eyelash(?:es)?|eyebrow(?:s)?|eyes?|eye_?(?:l|r|left|right)|eyeball(?:s)?|teeth|tongue|gums|cornea|tear(?:line)?|highlight)(?:[._\s-]*(?:\d+|mesh))?$/i.test(trimmed) ||
+      /(?:^|[._\s-])(?:body|face|head)(?:[._\s-]*(?:\d+|mesh|geo))?$/i.test(trimmed)
     );
   };
 
@@ -5451,8 +5442,7 @@ export async function loadAvatarFromRecord(
   }
 
   // Add remaining toggleable VRChat/VRM wearable/accessory meshes not already covered by VRC controls.
-  // VRoid commonly emits separate SkinnedMesh renderers named Body_(merged)_1,
-  // Body_(merged)_2, etc. The material names identify the actual clothing item.
+  // VRoid emits Body_(merged)_N renderer sections; material names identify garments.
   const skipCoreBody = allMeshesForCount.length > 4;
   const fallbackToggleGroups = new Map<string, {
     objects: THREE.Object3D[];
@@ -5474,8 +5464,6 @@ export async function loadAvatarFromRecord(
     const category = clothingMaterialName
       ? classifyToggleCategory('mesh', clothingMaterialName)
       : classifyToggleCategory('mesh', rawName);
-    // Material primitives that belong to the same named VRoid garment (e.g.
-    // the two Shoes material sections) should be controlled by one toggle.
     const toggleId = clothingMaterialName
       ? `mesh:vrm-clothing:${normalizeMatKey(displayName)}`
       : meshId;
@@ -5495,11 +5483,7 @@ export async function loadAvatarFromRecord(
     }
   });
   fallbackToggleGroups.forEach((group, toggleId) => {
-    if (group.isVrmClothing) {
-      // Register the grouped id so the normal toggle application path can
-      // switch every renderer belonging to this garment together.
-      meshesById.set(toggleId, group.objects);
-    }
+    if (group.isVrmClothing) meshesById.set(toggleId, group.objects);
     const visible = group.objects.every((obj) => obj.visible);
     toggles.push({
       id: toggleId,
