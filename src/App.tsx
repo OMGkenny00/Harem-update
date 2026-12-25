@@ -399,6 +399,7 @@ export default function App() {
         room={room}
         onRoomChange={setRoom}
         onTriggerImport={() => fileInputRef.current?.click()}
+        onTriggerPairImport={() => setShowPairImport(true)}
         onXrStatusChange={(status) => {
           setXrStatus(status);
           logDiagnostic('info', 'xr', 'WebXR support status changed', status);
@@ -408,17 +409,6 @@ export default function App() {
           if (message) logDiagnostic('error', 'viewport', 'Viewport reported an error', { message });
         }}
       />
-
-      <button
-        type="button"
-        onClick={() => setShowPairImport(true)}
-        disabled={importing || inSession}
-        className="fixed bottom-5 left-5 z-20 inline-flex items-center gap-2 rounded-xl border border-sky-400/30 bg-slate-950/90 px-4 py-3 text-sm font-semibold text-sky-100 shadow-xl backdrop-blur hover:bg-slate-900 disabled:opacity-40 disabled:cursor-not-allowed"
-        title="Import a body-only VRM together with a clothed VRM"
-      >
-        <Layers className="h-4 w-4" />
-        Import paired VRMs
-      </button>
 
       {showPairImport && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-5 backdrop-blur-sm">
