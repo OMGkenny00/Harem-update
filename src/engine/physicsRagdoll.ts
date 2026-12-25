@@ -2703,6 +2703,7 @@ export class SanctuaryPhysicsWorld {
     const vrmSpringManager = asset.vrm?.springBoneManager as
       | { joints?: Set<{ bone?: THREE.Object3D }> }
       | undefined;
+    const vrmSpringBoneJoints = Array.from(vrmSpringManager?.joints ?? []);
     logDiagnostic('info', 'secondary-physics', 'Avatar secondary physics discovery completed', {
       modelId,
       modelName: name,
@@ -2723,7 +2724,11 @@ export class SanctuaryPhysicsWorld {
       })),
       unityPhysBoneRootCount: asset.physBoneNames?.length ?? 0,
       unityPhysBoneConstraintCount: asset.unityConstraints?.physBones?.length ?? 0,
-      vrmSpringBoneJointCount: vrmSpringManager?.joints?.size ?? 0,
+      vrmSpringBoneJointCount: vrmSpringBoneJoints.length,
+      vrmSpringBoneJointSamples: vrmSpringBoneJoints.slice(0, 40).map((joint) => ({
+        bone: joint.bone?.name ?? null,
+        parent: joint.bone?.parent?.name ?? null,
+      })),
       breastBoneCentersFound: { left: Boolean(breastBonePts.left), right: Boolean(breastBonePts.right) },
       calibratedBoobSizeScale: Number(boobSizeScale.toFixed(3)),
     });
@@ -6842,7 +6847,12 @@ export class SanctuaryPhysicsWorld {
                 elapsed > inst.pushWakeUntil &&
                 clothContactBoost < 0.05));
           if (sleepRestingCalm) {
+            // Keep facial expressions and VRM Spring Bones running while the
+            // main ragdoll is settled. Skipping VRM.update() here is intentional
+            // (it would also update the humanoid), but skipping the spring-bone
+            // manager entirely freezes VRM hair/accessory motion at rest.
             inst.vrm.expressionManager?.update();
+            inst.vrm.springBoneManager?.update(delta);
           } else {
             inst.vrm.update(delta);
           }

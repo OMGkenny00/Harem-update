@@ -5109,6 +5109,17 @@ export async function loadAvatarFromRecord(
   const isCoreAnatomicalMesh = (name: string): boolean => {
     const trimmed = name.trim();
     if (/headband|headset|headphone/i.test(trimmed)) return false;
+
+    // VRM exporters commonly split one anatomical surface into material
+    // primitives and name them "Body_(merged)_3", "Face_(merged)_4", etc.
+    // These are still body/face renderers, not wearable toggles.
+    const canonical = trimmed
+      .replace(/[._\s-]*\(?merged\)?(?:[._\s-]*\d+)?$/i, '')
+      .replace(/[._\s-]*\d+$/i, '')
+      .trim();
+    if (/^(?:body|base(?:_?body)?|face|head|eyelash(?:es)?|eyebrow(?:s)?|eyes?|eye_?(?:l|r|left|right)|eyeball(?:s)?|teeth|tongue|gums|cornea|tear(?:line)?|highlight)$/i.test(canonical)) {
+      return true;
+    }
     return (
       /^(?:body|base(?:_?body)?|face|head|eyelash(?:es)?|eyebrow(?:s)?|eyes?|eye_?(?:l|r|left|right)|eyeball(?:s)?|teeth|tongue|gums|cornea|tear(?:line)?|highlight)(?:[._\s-]*(?:\d+|mesh))?$/i.test(
         trimmed
@@ -5502,6 +5513,33 @@ export async function loadAvatarFromRecord(
 
   const defaultToggleValues = toggles.map((t) => t.value);
   applySavedTogglePreset(record.id, toggles, meshesById, blendshapesById, vrm);
+
+  const toggleKindCounts: Record<string, number> = {};
+  const toggleCategoryCounts: Record<string, number> = {};
+  toggles.forEach((item) => {
+    toggleKindCounts[item.kind] = (toggleKindCounts[item.kind] ?? 0) + 1;
+    toggleCategoryCounts[item.category] = (toggleCategoryCounts[item.category] ?? 0) + 1;
+  });
+  logDiagnostic('info', 'avatar-toggle', 'Avatar toggle inventory prepared', {
+    modelId: record.id,
+    modelName: record.name,
+    sourceFormat: record.format,
+    toggleCount: toggles.length,
+    toggleKindCounts,
+    toggleCategoryCounts,
+    meshRegistryCount: meshesById.size,
+    blendshapeRegistryCount: blendshapesById.size,
+    vrmExpressionCount: vrm?.expressionManager?.expressions.length ?? 0,
+    vrmSpringBoneJointCount: vrm?.springBoneManager?.joints.size ?? 0,
+    controls: toggles.slice(0, 40).map((item) => ({
+      id: item.id,
+      label: item.label,
+      kind: item.kind,
+      category: item.category,
+      targetName: item.targetName,
+      targetCount: item.vrcTargets?.length ?? 0,
+    })),
+  });
 
   // Emit a compact structural audit after the avatar has been assembled and
   // its source toggle defaults/presets have been applied. This is intended to
