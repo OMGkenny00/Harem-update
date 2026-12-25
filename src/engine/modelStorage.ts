@@ -5106,15 +5106,46 @@ export async function loadAvatarFromRecord(
   const isUsefulFallbackSlider = (name: string): boolean =>
     !isLipSyncOrMicroTrackingShape(name) && !isInternalShrinkOrFitShape(name);
 
-  const isCoreAnatomicalMesh = (name: string): boolean => {
+  const getVrmClothingMaterialName = (obj: THREE.Object3D): string | null => {
+    const mesh = obj as THREE.Mesh;
+    const materials = Array.isArray(mesh.material)
+      ? mesh.material
+      : mesh.material
+        ? [mesh.material]
+        : [];
+    return materials.find((material) => /(?:^|[_\s])CLOTH(?:[_\s)]|$)/i.test(material.name))
+      ?.name ?? null;
+  };
+
+  const getVrmClothingLabel = (materialName: string): string => {
+    const label = materialName
+      .replace(/\s*\(Instance\).*$/i, '')
+      .replace(/^N\d+_\d+_\d+_/i, '')
+      .replace(/_CLOTH.*$/i, '')
+      .replace(/_\d+$/i, '')
+      .replace(/[_-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return cleanLabel(label) || 'Clothing';
+  };
+
+  const isCoreAnatomicalMesh = (name: string, obj?: THREE.Object3D): boolean => {
     const trimmed = name.trim();
     if (/headband|headset|headphone/i.test(trimmed)) return false;
 
-    // VRM exporters commonly split one anatomical surface into material
-    // primitives and name them "Body_(merged)_3", "Face_(merged)_4", etc.
-    // These are still body/face renderers, not wearable toggles.
+    // VRoid exports clothing as Body_(merged)_N renderer sections. Their
+    // material names carry the reliable semantic label (e.g. Shoes, Tops,
+    // Bottoms) and must win over the generic renderer name.
+    if (obj && getVrmClothingMaterialName(obj)) return false;
+
+    // The unnumbered Body_(merged) renderer is the actual body surface.
+    // Numbered Body_(merged)_N renderers can be clothing and are not assumed
+    // to be anatomical without inspecting their material.
+    if (/^body_\(merged\)_\d+$/i.test(trimmed)) return false;
+    if (/^face_\(merged\)(?:_\d+)?$/i.test(trimmed)) return true;
+
     const canonical = trimmed
-      .replace(/[._\s-]*\(?merged\)?(?:[._\s-]*\d+)?$/i, '')
+      .replace(/[._\s-]*\(?merged\)?$/i, '')
       .replace(/[._\s-]*\d+$/i, '')
       .trim();
     if (/^(?:body|base(?:_?body)?|face|head|eyelash(?:es)?|eyebrow(?:s)?|eyes?|eye_?(?:l|r|left|right)|eyeball(?:s)?|teeth|tongue|gums|cornea|tear(?:line)?|highlight)$/i.test(canonical)) {
@@ -5153,7 +5184,7 @@ export async function loadAvatarFromRecord(
         if (
           isHiddenByNodeOrAncestor &&
           !hasActiveOverride &&
-          !isCoreAnatomicalMesh(rawName)
+          !isCoreAnatomicalMesh(rawName, obj)
         ) {
           obj.visible = false;
         }
@@ -5419,19 +5450,29 @@ export async function loadAvatarFromRecord(
     });
   }
 
-  // Add remaining toggleable VRChat wearable/accessory/NSFW meshes not already covered by VRC controls
+  // Add remaining toggleable VRChat/VRM wearable/accessory meshes not already covered by VRC controls.
+  // VRoid commonly emits separate SkinnedMesh renderers named Body_(merged)_1,
+  // Body_(merged)_2, etc. The material names identify the actual clothing item.
   const skipCoreBody = allMeshesForCount.length > 4;
   meshesById.forEach((objs, meshId) => {
     if (coveredMeshIds.has(meshId)) return;
-    const rawName = objs[0].name || meshId.slice(5);
-    if (skipCoreBody && isCoreAnatomicalMesh(rawName)) return;
+    const representative = objs[0];
+    const rawName = representative.name || meshId.slice(5);
+    if (skipCoreBody && isCoreAnatomicalMesh(rawName, representative)) return;
 
-    const visible = objs[0].visible;
+    const clothingMaterialName = getVrmClothingMaterialName(representative);
+    const displayName = clothingMaterialName
+      ? getVrmClothingLabel(clothingMaterialName)
+      : cleanLabel(rawName) || rawName;
+    const category = clothingMaterialName
+      ? classifyToggleCategory('mesh', clothingMaterialName)
+      : classifyToggleCategory('mesh', rawName);
+    const visible = objs.every((obj) => obj.visible);
     toggles.push({
       id: meshId,
       kind: 'mesh',
-      category: classifyToggleCategory('mesh', rawName),
-      label: cleanLabel(rawName) || rawName,
+      category,
+      label: displayName,
       targetName: rawName,
       active: visible,
       value: visible ? 1 : 0,
