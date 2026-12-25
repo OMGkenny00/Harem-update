@@ -5099,6 +5099,15 @@ export class SanctuaryPhysicsWorld {
 
             if (!anyWoken) {
               anyWoken = true;
+              logDiagnostic('info', 'controller-contact', 'Controller grip contact woke sleeping ragdoll', {
+                instanceId: inst.instanceId,
+                modelId: inst.modelId,
+                probeId: probe.id,
+                bodyPart: pk,
+                probeSpeed: Number(probeSpeed.toFixed(3)),
+                penetration: Number(pen.toFixed(3)),
+                probeRadius: Number(probe.radius.toFixed(3)),
+              });
               inst.pushWakeUntil = elapsed + 0.65;
               inst.sleepCalmAccum = 0;
               for (let k = 0; k < ALL_PART_KEYS.length; k++) {
