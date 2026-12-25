@@ -570,21 +570,24 @@ export async function importVrmBodyClothingPair(
   const clothingName = stripExt(clothingFile.name);
   const record: ImportedModelRecord = {
     id: `vrm_pair_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-    name: `${clothingName} + Body`,
+    name: `${bodyName} + ${clothingName}`,
     format: 'vrm',
-    primaryAssetName: clothingName,
+    // VandaBO is the authoritative body and humanoid skeleton.
+    primaryAssetName: bodyName,
     primaryAssetRole: 'body-candidate',
-    data: clothingData,
-    extraModels: [{ name: bodyName, format: 'vrm', data: bodyData, role: 'attachment' }],
+    data: bodyData,
+    // VandaCLO contributes wearable/clothing meshes; its duplicate body and
+    // head geometry must not replace the primary body.
+    extraModels: [{ name: clothingName, format: 'vrm', data: clothingData, role: 'attachment' }],
     auxFiles: {},
     addedAt: Date.now(),
   };
   onProgress?.('Saving paired avatar to library...', 88);
   await saveStoredModel(record);
-  logDiagnostic('info', 'model-merge', 'Paired VRM avatar stored with explicit body and clothing roles', {
+  logDiagnostic('info', 'model-merge', 'Paired VRM avatar stored with body-only VRM as primary and clothing VRM as attachment', {
     modelId: record.id,
-    primaryCharacterModel: { name: clothingName, bytes: clothingData.byteLength },
-    attachedBodyModel: { name: bodyName, bytes: bodyData.byteLength },
+    primaryBodyModel: { name: bodyName, bytes: bodyData.byteLength },
+    attachedClothingModel: { name: clothingName, bytes: clothingData.byteLength },
     primaryRole: record.primaryAssetRole,
     attachmentRole: record.extraModels?.[0]?.role ?? 'attachment',
   });
