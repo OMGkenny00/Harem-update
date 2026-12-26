@@ -3600,7 +3600,6 @@ function applyPairedBodyMaskForRoot(root: THREE.Group): void {
       : [{ start: 0, count: indexCount, materialIndex: 0 }];
     const filteredIndices: number[] = [];
     const filteredGroups: Array<{ start: number; count: number; materialIndex: number }> = [];
-    let triangleNumber = 0;
     for (const group of groups) {
       const groupStart = filteredIndices.length;
       const end = Math.min(indexCount, group.start + group.count);
