@@ -472,6 +472,8 @@ const CLOTH_COLLIDE_KEYS: readonly RagdollPartKey[] = [
   'rightThigh',
   'rightShin',
 ];
+/** Deepest resting penetration, in metres at scale 1, that is left to Cannon's own contacts. */
+const CONTACT_REST_DEPTH = 0.003;
 const _clothRootVel = new THREE.Vector3();
 const _lastGroundCorrectionLogAt = new Map<string, number>();
 const _lastJointCorrectionLogAt = new Map<string, number>();
@@ -706,6 +708,8 @@ export class SanctuaryPhysicsWorld {
   private readonly ragdollMat: CANNON.Material;
   private readonly envMat: CANNON.Material;
   private activeStepInsts: PhysicsCharacterInstance[] = [];
+  /** Penetration last answered for each touching "probe:part" pair in ragdoll modes. */
+  private readonly probeContacts = new WeakMap<PhysicsCharacterInstance, Map<string, number>>();
   private readonly activeGrabs = new Map<
     string,
     {
@@ -993,8 +997,7 @@ export class SanctuaryPhysicsWorld {
         bestDist = ringDist;
         bestInst = inst;
         bestKey = 'moveRing';
-        outHitPoint.set(
-          THREE.MathUtils.clamp(worldPos.x, ringPos.x - ringR, ringPos.x + ringR),
+        outHitPoint.set(          THREE.MathUtils.clamp(worldPos.x, ringPos.x - ringR, ringPos.x + ringR),
           ringPos.y,
           THREE.MathUtils.clamp(worldPos.z, ringPos.z - ringR, ringPos.z + ringR)
         );
@@ -1993,8 +1996,7 @@ export class SanctuaryPhysicsWorld {
       .slice(2, 6)}`;
     const visualRoot = asset.sceneRoot;
     visualRoot.position.set(0, 0, 0);
-    visualRoot.quaternion.identity();
-    visualRoot.scale.setScalar(1);
+    visualRoot.quaternion.identity();    visualRoot.scale.setScalar(1);
     captureOrRestoreAuthoredRigRest(visualRoot);
     scene.add(visualRoot);
 
@@ -2993,8 +2995,7 @@ export class SanctuaryPhysicsWorld {
     clothBones.forEach((cb) => {
       if (cb.kind !== 'boob') return;
       const wp = cb.bone.getWorldPosition(new THREE.Vector3());
-      const dx = wp.x - rPelvis.x;
-      const dz = wp.z - rPelvis.z;
+      const dx = wp.x - rPelvis.x;      const dz = wp.z - rPelvis.z;
       const side = dx * avatarRight.x + dz * avatarRight.z;
       if (side < 0 && !breastBonePts.left) breastBonePts.left = wp;
       else if (side >= 0 && !breastBonePts.right) breastBonePts.right = wp;
@@ -3474,6 +3475,16 @@ export class SanctuaryPhysicsWorld {
     inst.visualRoot.updateMatrixWorld(true);
   }
 
+  /** Let a sleeping ragdoll find its support again after its pose, size or position changed. */
+  private wakeRagdoll(inst: PhysicsCharacterInstance): void {
+    if (!usesDynamicRagdoll(inst.mode)) return;
+    inst.sleepCalmAccum = 0;
+    ALL_PART_KEYS.forEach((key) => {
+      const body = inst.bodies[key];
+      if (body.type === CANNON.Body.DYNAMIC) body.wakeUp();
+    });
+  }
+
   private applySleepCollapseRelaxation(inst: PhysicsCharacterInstance): void {
     // Pure gravity settle with zero artificial angular/linear impulses so the body never moves on its own
     ALL_PART_KEYS.forEach((k) => {
@@ -3529,8 +3540,11 @@ export class SanctuaryPhysicsWorld {
     const shapeData = inst.baseBodyShapes[partKey];
     if (!shapeData) return;
     const scaledRadius = shapeData.radius * inst.scale;
-    const supportGap = Math.max(0.003, 0.0025 * inst.scale);
-    let requiredCenterY = scaledRadius + supportGap;
+    // Cannon rests bodies on, or slightly inside, a surface. This pass must agree with it:
+    // lifting a resting body clear of the surface breaks the contact, so it falls, touches
+    // down and is lifted again on every frame.
+    const restDepth = CONTACT_REST_DEPTH * inst.scale;
+    let requiredCenterY = scaledRadius - restDepth;
     let selectedSupportSurfaceY = 0;
     let selectedSupportQueryY = 0;
     let selectedSupportPenetration = 0;
@@ -3562,10 +3576,10 @@ export class SanctuaryPhysicsWorld {
       const maxSupportCaptureDepth = Math.max(0.035, scaledRadius * 1.25 + 0.025);
       // Only correct genuine shallow penetration. Deeper surfaces are not this
       // capsule's support plane; Cannon's environment collision handles contact.
-      if (surfacePenetration <= 0.001 || surfacePenetration > maxSupportCaptureDepth) continue;
+      if (surfacePenetration <= restDepth || surfacePenetration > maxSupportCaptureDepth) continue;
 
       const candidateCenterY =
-        surfaceY + scaledRadius + supportGap - _cannonShapeOffsetWorld.y;
+        surfaceY + scaledRadius - restDepth - _cannonShapeOffsetWorld.y;
       if (candidateCenterY > requiredCenterY) {
         requiredCenterY = candidateCenterY;
         selectedSupportSurfaceY = surfaceY;
@@ -3581,7 +3595,8 @@ export class SanctuaryPhysicsWorld {
       const maxCorrectionPerStep = Math.max(0.003, 0.006 * inst.scale);
       const appliedCorrection = Math.min(requestedCorrection, maxCorrectionPerStep);
       body.position.y += appliedCorrection;
-      if (body.velocity.y < 0) body.velocity.y *= 0.35;
+      // Supported: the surface absorbs the remaining downward velocity
+      if (body.velocity.y < 0) body.velocity.y = 0;
       if (appliedCorrection > 0.004) body.angularVelocity.scale(0.96, body.angularVelocity);
       body.aabbNeedsUpdate = true;
 
@@ -3807,6 +3822,7 @@ export class SanctuaryPhysicsWorld {
           inst.pinnedAnchors[k] = new THREE.Vector3(b.position.x, b.position.y, b.position.z);
         }
       });
+      this.wakeRagdoll(inst);
       return;
     }
 
@@ -3978,8 +3994,7 @@ export class SanctuaryPhysicsWorld {
 
     inst.jointMeta.forEach(({ constraint, basePivotA, basePivotB }) => {
       constraint.pivotA.set(
-        basePivotA.x * clamped,
-        basePivotA.y * clamped,
+        basePivotA.x * clamped,        basePivotA.y * clamped,
         basePivotA.z * clamped
       );
       constraint.pivotB.set(
@@ -3995,6 +4010,7 @@ export class SanctuaryPhysicsWorld {
         inst.bodies.pelvis.position.y = minY;
       }
     }
+    this.wakeRagdoll(inst);
     this.reanchorClothBones(inst, true);
     this.applyChestScale(inst);
     refreshAvatarSkeletons(inst.visualRoot);
@@ -4128,6 +4144,7 @@ export class SanctuaryPhysicsWorld {
         inst.bodies[key].velocity.set(0, 0, 0);
         inst.bodies[key].angularVelocity.set(0, 0, 0);
       });
+      this.wakeRagdoll(inst);
     } else {
       pelvis.position.y = targetY;
       pelvis.velocity.set(0, 0, 0);
@@ -4776,7 +4793,14 @@ export class SanctuaryPhysicsWorld {
           deltaW += -comp * 0.96;
         }
         if (isActivelyMoving && errAngle > 0.05) {
-          const pullW = Math.min(2.8, (errAngle - 0.05) * 5.0);
+          // Return the joint using motion it already has. A pull that adds speed keeps the
+          // joint "actively moving", which triggers the next pull, so a limb wedged against
+          // furniture or the floor would never come to rest.
+          const pullW = Math.min(
+            2.8,
+            (errAngle - 0.05) * 5.0,
+            Math.hypot(relWx, relWy, relWz)
+          );
           if (comp < pullW) {
             deltaW += (pullW - Math.max(0, comp)) * 0.38;
           }
@@ -4969,8 +4993,7 @@ export class SanctuaryPhysicsWorld {
 
   private clampDirToJointLimit(
     inst: PhysicsCharacterInstance,
-    jointPartB: RagdollPartKey,
-    parentQuat: THREE.Quaternion,
+    jointPartB: RagdollPartKey,    parentQuat: THREE.Quaternion,
     rawDirLocal: THREE.Vector3
   ): void {
     const jl = inst.jointLimits.find((j) => j.partB === jointPartB);
@@ -5682,7 +5705,15 @@ export class SanctuaryPhysicsWorld {
 
     // 2) Sleep mode: controller push wakes & imparts velocity/gravity fall cleanly
     if (usesDynamicRagdoll(inst.mode)) {
-      if (probes.length === 0) return softBoost;
+      let contacts = this.probeContacts.get(inst);
+      if (probes.length === 0) {
+        contacts?.clear();
+        return softBoost;
+      }
+      if (!contacts) {
+        contacts = new Map<string, number>();
+        this.probeContacts.set(inst, contacts);
+      }
       let anyWoken = false;
       for (let p = 0; p < ALL_PART_KEYS.length; p++) {
         const pk = ALL_PART_KEYS[p];
@@ -5696,20 +5727,25 @@ export class SanctuaryPhysicsWorld {
           closestPointOnSegment(probe.pos, _segA, _segB, _segClosest);
           const dist = probe.pos.distanceTo(_segClosest);
           const effR = partR + probe.radius + 0.012 * s;
-          if (dist < effR) {
+          const contactKey = `${probe.id}:${pk}`;
+          const answeredPen = contacts.get(contactKey);
+          // Keep a contact until it clearly separates so tracking noise cannot restart it
+          if (dist >= effR + (answeredPen === undefined ? 0 : 0.01 * s)) {
+            contacts.delete(contactKey);
+          } else {
             const pen = effR - dist;
-            // The sleep ragdoll is intentionally passive. Quest controller
-            // grip poses contain small tracking fluctuations; do not wake the
-            // whole body for low-speed contact or the ragdoll visibly twitches.
-            // A deliberate hand movement still wakes it and applies contact.
+            if (pen <= 0) continue;
+            // The sleep ragdoll is intentionally passive. A controller resting on or in the
+            // body is a contact that was already answered, however deep it is. Only movement
+            // or pressing further in is a new event that may wake the body.
             const probeSpeed = probe.vel.length();
-            if (
-              b.sleepState === CANNON.Body.SLEEPING &&
-              probeSpeed < 0.10 &&
-              pen < 0.025 * s
-            ) {
+            const probeMoving = probeSpeed >= 0.10;
+            const isAsleep = b.sleepState === CANNON.Body.SLEEPING;
+            if (isAsleep && !probeMoving && pen < (answeredPen ?? 0) + 0.025 * s) {
+              contacts.set(contactKey, Math.min(answeredPen ?? pen, pen));
               continue;
             }
+            contacts.set(contactKey, pen);
             if (dist > 1e-5) {
               _pushOtherA.subVectors(_segClosest, probe.pos).divideScalar(dist);
             } else if (probe.vel.lengthSq() > 1e-4) {
@@ -5718,17 +5754,20 @@ export class SanctuaryPhysicsWorld {
               _pushOtherA.set(0, 0.35, 0.94).normalize();
             }
 
-            if (!anyWoken) {
+            // A still controller must not keep an awake body from settling
+            if (!anyWoken && (isAsleep || probeMoving)) {
               anyWoken = true;
-              logDiagnostic('info', 'controller-contact', 'Controller grip contact woke sleeping ragdoll', {
-                instanceId: inst.instanceId,
-                modelId: inst.modelId,
-                probeId: probe.id,
-                bodyPart: pk,
-                probeSpeed: Number(probeSpeed.toFixed(3)),
-                penetration: Number(pen.toFixed(3)),
-                probeRadius: Number(probe.radius.toFixed(3)),
-              });
+              if (isAsleep) {
+                logDiagnostic('info', 'controller-contact', 'Controller grip contact woke sleeping ragdoll', {
+                  instanceId: inst.instanceId,
+                  modelId: inst.modelId,
+                  probeId: probe.id,
+                  bodyPart: pk,
+                  probeSpeed: Number(probeSpeed.toFixed(3)),
+                  penetration: Number(pen.toFixed(3)),
+                  probeRadius: Number(probe.radius.toFixed(3)),
+                });
+              }
               inst.pushWakeUntil = elapsed + 0.65;
               inst.sleepCalmAccum = 0;
               for (let k = 0; k < ALL_PART_KEYS.length; k++) {
@@ -5741,32 +5780,47 @@ export class SanctuaryPhysicsWorld {
               }
             }
 
-            const pushMag = Math.min(0.045, pen * 0.45);
-            const surfY = this.getSurfaceHeightUnder(b.position.x, b.position.y, b.position.z);
-            b.position.set(
-              b.position.x + _pushOtherA.x * pushMag,
-              Math.max(Math.max(minCharacterSupportY(inst.scale), surfY + 0.016), b.position.y + _pushOtherA.y * pushMag),
-              b.position.z + _pushOtherA.z * pushMag
-            );
-
-            // Scale the impulse with actual controller movement and
-            // penetration instead of injecting a fixed minimum kick.
-            const imp = THREE.MathUtils.clamp(probeSpeed * 1.15 + pen * 10.0, 0.12, 3.2);
+            // Resolve the contact as a velocity constraint. Moving this body's position alone
+            // would pull its joints apart, and a fixed impulse per frame would add energy even
+            // with a still controller; both feed the joint and ground corrections.
+            _pushOtherB.set(b.velocity.x, b.velocity.y, b.velocity.z).sub(probe.vel);
+            const separatingSpeed = _pushOtherB.dot(_pushOtherA);
+            const wantedSpeed = Math.min(0.6, Math.max(0, pen - 0.004 * s) * 6);
+            const normalDv = Math.max(0, wantedSpeed - separatingSpeed);
+            // Drag the body along the surface only while the controller moves
+            const drag = probeMoving ? 0.35 : 0;
+            _pushOtherB.addScaledVector(_pushOtherA, -separatingSpeed);
             b.velocity.x = THREE.MathUtils.clamp(
-              b.velocity.x * 0.7 + _pushOtherA.x * imp + probe.vel.x * 0.72,
+              b.velocity.x + _pushOtherA.x * normalDv - _pushOtherB.x * drag,
               -3.8,
               3.8
             );
             b.velocity.y = THREE.MathUtils.clamp(
-              b.velocity.y * 0.7 + _pushOtherA.y * imp + probe.vel.y * 0.72,
+              b.velocity.y + _pushOtherA.y * normalDv - _pushOtherB.y * drag,
               -3.8,
               3.8
             );
             b.velocity.z = THREE.MathUtils.clamp(
-              b.velocity.z * 0.7 + _pushOtherA.z * imp + probe.vel.z * 0.72,
+              b.velocity.z + _pushOtherA.z * normalDv - _pushOtherB.z * drag,
               -3.8,
               3.8
             );
+            // Parts joined to the pushed one share the push, so the joints do not have to
+            // stretch before the rest of the body follows
+            if (normalDv > 0) {
+              for (let j = 0; j < inst.jointLimits.length; j++) {
+                const joint = inst.jointLimits[j];
+                const otherKey =
+                  joint.partA === pk ? joint.partB : joint.partB === pk ? joint.partA : null;
+                const other = otherKey ? inst.bodies[otherKey] : null;
+                if (!other || other.type !== CANNON.Body.DYNAMIC) continue;
+                const shared = normalDv * 0.6;
+                other.velocity.x = THREE.MathUtils.clamp(other.velocity.x + _pushOtherA.x * shared, -3.8, 3.8);
+                other.velocity.y = THREE.MathUtils.clamp(other.velocity.y + _pushOtherA.y * shared, -3.8, 3.8);
+                other.velocity.z = THREE.MathUtils.clamp(other.velocity.z + _pushOtherA.z * shared, -3.8, 3.8);
+              }
+            }
+            const imp = probeSpeed * 1.15 + pen * 10.0;
             softBoost = Math.max(softBoost, Math.min(1, imp * 0.45));
           }
         }
@@ -5938,8 +5992,7 @@ export class SanctuaryPhysicsWorld {
     }
 
     const surfaceY = this.getSurfaceHeightUnder(pelvis.position.x, pelvis.position.y, pelvis.position.z);
-    const targetLandY = surfaceY + minOffset;
-    if (inst.poseDropping && !holdingRoot) {
+    const targetLandY = surfaceY + minOffset;    if (inst.poseDropping && !holdingRoot) {
       inst.poseDropVelY = Math.max(-7.5, inst.poseDropVelY - 9.81 * delta);
       pelvis.position.y += inst.poseDropVelY * delta;
       if (pelvis.position.y <= targetLandY) {
@@ -6938,8 +6991,7 @@ export class SanctuaryPhysicsWorld {
           } else if (inst.mode === 'all_fours') {
             _tmpTargetDir
               .copy(inst.avatarForward)
-              .multiplyScalar(-0.97)
-              .addScaledVector(THREE.Object3D.DEFAULT_UP, -0.14)
+              .multiplyScalar(-0.97)              .addScaledVector(THREE.Object3D.DEFAULT_UP, -0.14)
               .addScaledVector(inst.avatarRight, side * 0.05)
               .normalize();
           } else if (inst.mode === 'recline') {
@@ -7167,11 +7219,22 @@ export class SanctuaryPhysicsWorld {
         let maxAngSq = 0;
         let maxAbsVy = 0;
         let allAlreadySleeping = true;
+        // A body balanced upright is still collapsing, not resting: the near-rest damping
+        // and sleep below would freeze it on its feet. Held or pinned bodies may hang.
+        const pelvisPos = inst.bodies.pelvis.position;
+        const pelvisHeight =
+          pelvisPos.y - this.getSurfaceHeightUnder(pelvisPos.x, pelvisPos.y, pelvisPos.z);
+        const stillCollapsing =
+          !holdingThisSleep &&
+          !inst.grabbedBy &&
+          inst.pinnedParts.size === 0 &&
+          pelvisHeight > inst.pelvisOffsetFromFloor * 0.5 * inst.scale;
 
         for (let p = 0; p < ALL_PART_KEYS.length; p++) {
           const pk = ALL_PART_KEYS[p];
           const b = inst.bodies[pk];
           if (b.type === CANNON.Body.DYNAMIC) {
+            if (stillCollapsing && b.sleepState === CANNON.Body.SLEEPING) b.wakeUp();
             if (b.sleepState === CANNON.Body.SLEEPING) {
               b.velocity.set(0, 0, 0);
               b.angularVelocity.set(0, 0, 0);
@@ -7191,7 +7254,10 @@ export class SanctuaryPhysicsWorld {
               if (absVy > maxAbsVy) maxAbsVy = absVy;
 
               if (!holdingThisSleep && elapsed > inst.pushWakeUntil) {
-                if (speedSq < 0.006 && angSq < 0.025) {
+                if (stillCollapsing) {
+                  b.linearDamping = 0.22;
+                  b.angularDamping = 0.54;
+                } else if (speedSq < 0.006 && angSq < 0.025) {
                   // Kill sub-threshold solver drift completely so sleeping bodies stay 100% still
                   b.linearDamping = 0.92;
                   b.angularDamping = 0.97;
@@ -7217,7 +7283,8 @@ export class SanctuaryPhysicsWorld {
           }
         }
 
-        if (!holdingThisSleep && elapsed > inst.pushWakeUntil && !allAlreadySleeping) {
+        if (stillCollapsing) inst.sleepCalmAccum = 0;
+        if (!stillCollapsing && !holdingThisSleep && elapsed > inst.pushWakeUntil && !allAlreadySleeping) {
           const dtClamp = Math.min(delta, 0.05);
           if (maxSpeedSq < 0.06 && maxAngSq < 0.22 && maxAbsVy < 0.12) {
             inst.sleepCalmAccum += dtClamp;
@@ -7923,8 +7990,7 @@ function extractMappedBones(root: THREE.Group, vrm: VRM | null): MappedBones {
     if (/^(?:spine|upperbody)$/.test(label) || /spine/.test(label)) mappedRoleNames.add('spine');
     if (/^(?:chest|upperchest)$/.test(label) || /chest/.test(label)) mappedRoleNames.add('chest');
     if (/^neck$/.test(label)) mappedRoleNames.add('neck');
-    if (/^head$/.test(label)) mappedRoleNames.add('head');
-    if (!side) continue;
+    if (/^head$/.test(label)) mappedRoleNames.add('head');    if (!side) continue;
     if (/^(?:shoulder|clavicle)$/.test(label)) mappedRoleNames.add(side + 'Shoulder');
     if (/^(?:upperarm|arm)$/.test(label) || /upperarm$/.test(label)) mappedRoleNames.add(side + 'UpperArm');
     if (/^(?:lowerarm|forearm|elbow)$/.test(label)) mappedRoleNames.add(side + 'LowerArm');

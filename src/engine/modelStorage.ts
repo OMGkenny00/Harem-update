@@ -16,9 +16,14 @@ import { captureFbxLoaderWarnings } from './fbxLoaderDiagnostics';
 import {
   applyPairedBodyMaskForRoot,
   buildPairedBodyMasks,
+  isCompleteBodyMesh,
   refreshPairedBodyMaskFromMeshes,
 } from './pairedBodyMask';
-import { sanitizeAvatarMaterials } from './avatarMaterials';
+import {
+  isPrecutSkinRenderer,
+  isVrmGarmentMaterialName,
+  sanitizeAvatarMaterials,
+} from './avatarMaterials';
 import { prepareAvatarRuntimeGeometry } from './mrRuntime';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { TGALoader } from 'three/addons/loaders/TGALoader.js';
@@ -992,8 +997,7 @@ function parseUnityPrefabs(
 
     // Detect multiple VRCAvatarDescriptor roots inside a single scene/prefab and pick ONLY the winning active root
     const descriptorRoots = new Set<string>();
-    const descBlocks = text.split(/^--- !u!114 &/m);
-    for (let i = 1; i < descBlocks.length; i++) {
+    const descBlocks = text.split(/^--- !u!114 &/m);    for (let i = 1; i < descBlocks.length; i++) {
       const blk = descBlocks[i].split(/^--- !u!/m)[0];
       if (!/(?:VRCAvatarDescriptor|expressionsMenu:|PipelineManager)/i.test(blk)) continue;
       const goRefM = blk.match(/m_GameObject:\s*\{fileID:\s*(\d+)\}/);
@@ -1992,8 +1996,7 @@ async function extractMergedUnityPackage(
     }
   }
 
-  const assetCountsByExtension: Record<string, number> = {};
-  for (const item of assetsByGuid.values()) {
+  const assetCountsByExtension: Record<string, number> = {};  for (const item of assetsByGuid.values()) {
     if (!item.pathname) continue;
     const ext = getFileExt(item.pathname) || '(no extension)';
     assetCountsByExtension[ext] = (assetCountsByExtension[ext] ?? 0) + 1;
@@ -2679,6 +2682,50 @@ function downscaleStandardTextureInPlace(
   tex.needsUpdate = true;
 }
 
+/**
+ * Downscale without losing the colour stored under transparent texels. A 2D canvas is
+ * premultiplied, so it turns those texels black. Filtering then bleeds that black into
+ * every cutout edge, and an opaque material shows it as solid black patches.
+ */
+async function downscaleTexturePreservingColor(
+  textures: Set<THREE.Texture>,
+  maxDim: number
+): Promise<void> {
+  const first = textures.values().next().value;
+  if (!first) return;
+  const img = first.image as { width?: number; height?: number } | undefined;
+  const w = img?.width ?? 0;
+  const h = img?.height ?? 0;
+  if (!img || w === 0 || h === 0 || (w <= maxDim && h <= maxDim)) return;
+
+  const isBitmap = typeof ImageBitmap !== 'undefined' && img instanceof ImageBitmap;
+  if (typeof createImageBitmap === 'function' && isBitmap) {
+    const scale = maxDim / Math.max(w, h);
+    try {
+      const resized = await createImageBitmap(img as ImageBitmap, {
+        resizeWidth: Math.max(16, Math.round(w * scale)),
+        resizeHeight: Math.max(16, Math.round(h * scale)),
+        resizeQuality: 'high',
+        premultiplyAlpha: 'none',
+        colorSpaceConversion: 'none',
+      });
+      // Textures sharing one source all see the new image
+      first.image = resized;
+      (img as ImageBitmap).close();
+      textures.forEach((tex) => {
+        tex.needsUpdate = true;
+      });
+      return;
+    } catch {
+      // Fall back to the canvas path below
+    }
+  }
+  downscaleStandardTextureInPlace(first, maxDim);
+  textures.forEach((tex) => {
+    tex.needsUpdate = true;
+  });
+}
+
 async function decodeTextureFromAux(
   key: string,
   buf: ArrayBuffer,
@@ -2948,8 +2995,7 @@ async function parseSingleSubModel(
     const skinningStartedAt = performance.now();
     const skinningAudits = normalizeFbxSkinning(fbxGroup);
     logDiagnostic('info', 'model-load-performance', 'FBX skinning audit completed', {
-      isPrimary,
-      meshCount: skinningAudits.length,
+      isPrimary,      meshCount: skinningAudits.length,
       vertexCount: skinningAudits.reduce((sum, audit) => sum + audit.vertexCount, 0),
       durationMs: Number((performance.now() - skinningStartedAt).toFixed(2)),
     });
@@ -3345,6 +3391,16 @@ function resolveOverlappingMergedLayers(
   root.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh)) return;
     if (!isHierarchyVisible(obj, root)) return;
+    // VRoid skin renderers are called "Body_(merged)_N" and are not a competing outfit.
+    // A deliberately paired clothing export must not be hidden either; body masking
+    // resolves its overlap with the skin.
+    if (
+      obj.userData.__sanctuaryClothingAttachment ||
+      obj.userData.__sanctuaryPairedCutBody ||
+      isCompleteBodyMesh(obj as THREE.Object3D)
+    ) {
+      return;
+    }
     if (!computeMeshWorldBox(obj, tmpBox)) return;
 
     tmpBox.getCenter(tmpCenter);
@@ -3911,9 +3967,7 @@ function attachExtraModelToPrimary(
       const materialNames = materialList.map(
         (material: THREE.Material) => material.name || ''
       );
-      const hasVrmClothingMaterial = materialNames.some((name) =>
-        /(?:^|[_\s])CLOTH(?:[_\s)]|$)/i.test(name)
-      );
+      const hasVrmClothingMaterial = materialNames.some(isVrmGarmentMaterialName);
       const isWearableMesh =
         hasVrmClothingMaterial ||
         isWearableOutfitRegionMeshName(mName) ||
@@ -3940,8 +3994,7 @@ function attachExtraModelToPrimary(
             !isWearableOutfitRegionMeshName(pm.name) &&
             !isUtilityMeshName(pm.name))
         );
-      });
-      const isExplicitAnatomy = isGeneralAnatomicalBaseName(mName);
+      });      const isExplicitAnatomy = isGeneralAnatomicalBaseName(mName);
       const extraAssetLooksLikeWearable =
         isAddonAssetPath(extraName) && !isBaseBodyAssetPath(extraName);
       const isGenericFullBodyMesh =
@@ -3988,13 +4041,10 @@ function attachExtraModelToPrimary(
       // reference. VRoid has already removed the body polygons beneath its
       // garments, so swapping this renderer in/out is more faithful than
       // attempting to infer the cut from garment proximity.
-      const hasSkinMaterial = materialNames.some((name) => /SKIN/i.test(name));
-      const isCanonicalVroidBodyRenderer = /^Body_\(merged\)(?:_\d+)?$/i.test(mName);
       const isPrecutSkinBody =
         preserveWearablesOnly &&
         !isWearableMesh &&
-        /body/i.test(mName) &&
-        (hasSkinMaterial || isCanonicalVroidBodyRenderer);
+        isPrecutSkinRenderer(mName, materialNames);
       if (isPrecutSkinBody) {
         obj.userData.__sanctuaryPairedCutBody = true;
         preservedPrecutSkinBodyMeshes.push(mName || '(unnamed mesh)');
@@ -4871,6 +4921,21 @@ export async function loadAvatarFromRecord(
   const matBindings = record.materialBindings ?? {};
   const materialFixes: Promise<void>[] = [];
   const allTextures = new Set<THREE.Texture>();
+  // MToon often uses one image as both base and shade map. Resize each image once, at the
+  // largest size any slot asks for.
+  const mtoonDownscales = new Map<
+    THREE.Texture['source'],
+    { textures: Set<THREE.Texture>; maxDim: number }
+  >();
+  const queueMtoonDownscale = (tex: THREE.Texture, maxDim: number) => {
+    const queued = mtoonDownscales.get(tex.source);
+    if (queued) {
+      queued.textures.add(tex);
+      queued.maxDim = Math.max(queued.maxDim, maxDim);
+    } else {
+      mtoonDownscales.set(tex.source, { textures: new Set([tex]), maxDim });
+    }
+  };
 
   onProgress?.('Preparing textures...', 45);
   const materialInspectionStartedAt = performance.now();
@@ -4912,6 +4977,7 @@ export async function loadAvatarFromRecord(
         const isMToon = Boolean(
           (mat as unknown as { isMToonMaterial?: boolean }).isMToonMaterial
         );
+        const downscale = isMToon ? queueMtoonDownscale : downscaleStandardTextureInPlace;
         const stdMat = mat as THREE.MeshStandardMaterial &
           THREE.MeshPhongMaterial & {
             shadeMultiplyTexture?: THREE.Texture | null;
@@ -4927,24 +4993,23 @@ export async function loadAvatarFromRecord(
         const hasRealMap = Boolean(stdMat.map && (!stdMat.map.image || imgW > 2));
         if (stdMat.map && isLoadedPlaceholder) {
           stdMat.map.dispose();
-          stdMat.map = null;
-        }
+          stdMat.map = null;        }
 
         if (stdMat.map && hasRealMap) {
           stdMat.map.colorSpace = THREE.SRGBColorSpace;
-          downscaleStandardTextureInPlace(stdMat.map, maxTexDim);
+          downscale(stdMat.map, maxTexDim);
           allTextures.add(stdMat.map);
         }
         if (stdMat.normalMap) {
-          downscaleStandardTextureInPlace(stdMat.normalMap, 512);
+          downscale(stdMat.normalMap, 512);
           allTextures.add(stdMat.normalMap);
         }
         if (stdMat.roughnessMap) {
-          downscaleStandardTextureInPlace(stdMat.roughnessMap, 512);
+          downscale(stdMat.roughnessMap, 512);
           allTextures.add(stdMat.roughnessMap);
         }
         if (stdMat.emissiveMap) {
-          downscaleStandardTextureInPlace(stdMat.emissiveMap, 512);
+          downscale(stdMat.emissiveMap, 512);
           allTextures.add(stdMat.emissiveMap);
         }
         // Downscale MToon secondary textures too so 4K shade/matcap maps don't OOM Quest 3
@@ -4956,7 +5021,7 @@ export async function loadAvatarFromRecord(
           stdMat.uvAnimationMaskTexture,
         ]) {
           if (mTex) {
-            downscaleStandardTextureInPlace(mTex, 512);
+            downscale(mTex, 512);
             allTextures.add(mTex);
           }
         }
@@ -4985,8 +5050,17 @@ export async function loadAvatarFromRecord(
             combinedMatObjName
           ) && !isIntentionalGlass && !isCutoutFeature;
 
+        // "Body_(merged)_N" also names VRoid garment renderers, so the renderer name must not
+        // turn authored garment cutouts opaque.
+        const isGarmentSurface =
+          Boolean(obj.userData.__sanctuaryClothingAttachment) || isVrmGarmentMaterialName(matName);
+        // glTF alpha modes are authored; FBX transparency flags are unreliable and still corrected
+        const keepAuthoredAlpha =
+          primaryFormat !== 'fbx' &&
+          (isGarmentSurface || Boolean(obj.userData.__sanctuaryPairedCutBody));
+
         // Guard VRM MToon materials too so skin never accidentally renders as alpha-blended see-through
-        if (isMToon && isSkinOrOpaqueBody) {
+        if (isMToon && isSkinOrOpaqueBody && !keepAuthoredAlpha) {
           mat.transparent = false;
           mat.depthWrite = true;
           mat.opacity = 1;
@@ -5065,7 +5139,9 @@ export async function loadAvatarFromRecord(
             }
           } else {
             // Fix FBXLoader / GLTF quirk where TransparencyFactor or RGBA PNG alpha marks opaque body/skin/outfits transparent!
-            if (isSkinOrOpaqueBody || (!isIntentionalGlass && !isCutoutFeature)) {
+            if (keepAuthoredAlpha) {
+              // Leave the authored alpha mode, cutoff and opacity alone
+            } else if (isSkinOrOpaqueBody || (!isIntentionalGlass && !isCutoutFeature)) {
               stdMat.opacity = 1;
               stdMat.transparent = false;
               stdMat.depthWrite = true;
@@ -5124,7 +5200,7 @@ export async function loadAvatarFromRecord(
           }
           if (/hair|lash|brow|skirt|cloth|cape|ribbon|lace|frill/i.test(combinedMatObjName)) {
             stdMat.side = THREE.DoubleSide;
-            if (stdMat.transparent && stdMat.alphaTest === 0 && (stdMat.alphaMap || !binding?.isTransparent)) {
+            if (!keepAuthoredAlpha && stdMat.transparent && stdMat.alphaTest === 0 && (stdMat.alphaMap || !binding?.isTransparent)) {
               stdMat.alphaTest = 0.32;
               stdMat.transparent = false;
               stdMat.depthWrite = true;
@@ -5240,6 +5316,8 @@ export async function loadAvatarFromRecord(
         const garmentMaterials = Array.isArray(obj.material) ? obj.material : [obj.material];
         garmentMaterials.forEach((garmentMaterial) => {
           if (!garmentMaterial) return;
+          // The MToon outline shell must stay behind the surface it outlines
+          if ((garmentMaterial as THREE.Material & { isOutline?: boolean }).isOutline) return;
           garmentMaterial.polygonOffset = true;
           garmentMaterial.polygonOffsetFactor = -1;
           garmentMaterial.polygonOffsetUnits = -1;
@@ -5253,6 +5331,16 @@ export async function loadAvatarFromRecord(
       obj.receiveShadow = !isFaceOverlay;
     }
   });
+
+  if (mtoonDownscales.size > 0) {
+    materialFixes.push(
+      (async () => {
+        for (const { textures, maxDim } of mtoonDownscales.values()) {
+          await downscaleTexturePreservingColor(textures, maxDim);
+        }
+      })()
+    );
+  }
 
   loadStage('material-inspection-and-binding', materialInspectionStartedAt, {
     meshCount: materialMeshCount,
@@ -5411,10 +5499,7 @@ export async function loadAvatarFromRecord(
       : mesh.material
         ? [mesh.material]
         : [];
-    return materials.find((material) =>
-      /(?:^|[_\s])CLOTH(?:[_\s)]|$)/i.test(material.name) ||
-      /(?:^|[_\s])(?:SOCKS?|STOCKINGS?|GLOVES?|MITTENS?|SHOES?|BOOTS?)(?:[_\s)]|$)/i.test(material.name)
-    )?.name ?? null;
+    return materials.find((material) => isVrmGarmentMaterialName(material.name))?.name ?? null;
   };
 
   const getVrmClothingLabel = (materialName: string): string => {
@@ -5758,8 +5843,22 @@ export async function loadAvatarFromRecord(
     category: ToggleCategory;
     isVrmClothing: boolean;
   }>();
+  // The body and clothing files both contain "Body_(merged)_N", so one id can hold a skin
+  // renderer and an unrelated garment. Give each its own toggle entry.
+  const fallbackMeshEntries: [string, THREE.Object3D[]][] = [];
   meshesById.forEach((objs, meshId) => {
     if (coveredMeshIds.has(meshId)) return;
+    // The paired skin cut-out is a mask reference and is never rendered
+    const candidates = objs.filter((obj) => !obj.userData.__sanctuaryPairedCutBody);
+    const garments = candidates.filter((obj) => getVrmClothingMaterialName(obj));
+    const others = candidates.filter((obj) => !garments.includes(obj));
+    if (others.length > 0) {
+      if (others.length !== objs.length) meshesById.set(meshId, others);
+      fallbackMeshEntries.push([meshId, others]);
+    }
+    garments.forEach((garment) => fallbackMeshEntries.push([meshId, [garment]]));
+  });
+  fallbackMeshEntries.forEach(([meshId, objs]) => {
     const representative = objs[0];
     const rawName = representative.name || meshId.slice(5);
     if (skipCoreBody && isCoreAnatomicalMesh(rawName, representative)) return;
@@ -5893,8 +5992,7 @@ export async function loadAvatarFromRecord(
     toggleKindCounts,
     toggleCategoryCounts,
     meshRegistryCount: meshesById.size,
-    blendshapeRegistryCount: blendshapesById.size,
-    vrmExpressionCount: vrm?.expressionManager?.expressions.length ?? 0,
+    blendshapeRegistryCount: blendshapesById.size,    vrmExpressionCount: vrm?.expressionManager?.expressions.length ?? 0,
     vrmSpringBoneJointCount: vrm?.springBoneManager?.joints.size ?? 0,
     controls: toggles.slice(0, 40).map((item) => ({
       id: item.id,

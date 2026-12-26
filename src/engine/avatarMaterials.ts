@@ -3,6 +3,32 @@ import * as THREE from 'three';
 const CLOTHING_OR_SHOE =
   /cloth|shoe|boot|sock|stocking|gloves?|mittens?|tops?|bottoms?|skirt|dress|outfit|wear|靴|服/i;
 
+const VRM_GARMENT_MATERIAL =
+  /(?:^|[_\s.])(?:CLOTH|SOCKS?|STOCKINGS?|TIGHTS|LEGWEAR|GLOVES?|MITTENS?|SHOES?|BOOTS?)(?:[_\s.)]|$)/i;
+
+/**
+ * Whether a VRM material belongs to a garment. VRoid puts skin, clothes, socks and
+ * shoes on renderers that are all named "Body_(merged)_N", so only the material name
+ * can tell them apart. This is the single definition used by import, masks and toggles.
+ */
+export function isVrmGarmentMaterialName(name: string | undefined): boolean {
+  return VRM_GARMENT_MATERIAL.test(name ?? '');
+}
+
+/**
+ * Whether the renderer is the skin cut-out from a paired clothing export. A canonical
+ * body name alone is not proof: hair and socks can use the same renderer name.
+ */
+export function isPrecutSkinRenderer(meshName: string, materialNames: string[]): boolean {
+  if (!/body/i.test(meshName)) return false;
+  if (materialNames.some(isVrmGarmentMaterialName)) return false;
+  if (materialNames.some((name) => /SKIN/i.test(name))) return true;
+  return (
+    /^Body_\(merged\)(?:_\d+)?$/i.test(meshName) &&
+    !materialNames.some((name) => /HAIR|FACE|EYE/i.test(name))
+  );
+}
+
 function materialList(obj: THREE.Object3D): THREE.Material[] {
   const mesh = obj as THREE.Mesh;
   if (!mesh.material) return [];
