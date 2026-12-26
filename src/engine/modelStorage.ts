@@ -3481,7 +3481,7 @@ function restorePairedBodyGeometry(body: THREE.SkinnedMesh): void {
   state.maskedGeometry = undefined;
 }
 
-function applyPairedBodyMaskForRoot(root: THREE.Group): void {
+export function applyPairedBodyMaskForRoot(root: THREE.Group): void {
   root.updateMatrixWorld(true);
   const bodies: THREE.SkinnedMesh[] = [];
   const pairedCutBodies: THREE.SkinnedMesh[] = [];
@@ -3590,7 +3590,7 @@ function applyPairedBodyMaskForRoot(root: THREE.Group): void {
   }
 }
 
-function buildPairedBodyMasks(root: THREE.Group): void {
+export function buildPairedBodyMasks(root: THREE.Group): void {
   root.updateMatrixWorld(true);
   const bodyMeshes: THREE.SkinnedMesh[] = [];
   const precutBodyMeshes: THREE.SkinnedMesh[] = [];
