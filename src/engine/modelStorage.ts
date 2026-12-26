@@ -3782,7 +3782,8 @@ function buildPairedBodyMasks(root: THREE.Group): void {
   bodyMeshes.forEach((body) => {
     const state = body.userData.__sanctuaryPairedBodyMask as PairedBodyMaskState;
     state.masksByGarment.forEach((mask, garment) => {
-      const label = `${garment.name}:${(Array.isArray(garment.material) ? garment.material : [garment.material]).map((m) => m?.name ?? '').join(',')}`;
+      const garmentMesh = garment as THREE.SkinnedMesh;
+      const label = `${garmentMesh.name}:${(Array.isArray(garmentMesh.material) ? garmentMesh.material : [garmentMesh.material]).map((m) => m?.name ?? '').join(',')}`;
       perGarment[label] = (perGarment[label] ?? 0) + mask.size;
     });
     const union = new Set<number>();
