@@ -15,7 +15,9 @@
     "test:report": "tsx tests/unityPackageImportReport.test.ts",
     "test:fbx": "tsx tests/fbxSkinning.test.ts",
     "test:fbx-loader": "tsx tests/fbxLoaderDiagnostics.test.ts",
-    "test": "npm run test:vrcfury && npm run test:rig && npm run test:selection && npm run test:report && npm run test:fbx && npm run test:fbx-loader && tsx tests/diagnosticsFrameTiming.test.ts && tsx tests/pairedBodyMask.test.ts"
+    "test:paired-mask": "tsx tests/pairedBodyMask.test.ts",
+    "test:scene": "tsx tests/sceneInteraction.test.ts",
+    "test": "npm run test:vrcfury && npm run test:rig && npm run test:selection && npm run test:report && npm run test:fbx && npm run test:fbx-loader && tsx tests/diagnosticsFrameTiming.test.ts && npm run test:paired-mask && npm run test:scene"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

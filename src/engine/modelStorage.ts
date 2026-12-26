@@ -13,6 +13,12 @@ import { createUnityPackageImportReport } from './unityPackageImportReport';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { normalizeFbxSkinning } from './fbxSkinning';
 import { captureFbxLoaderWarnings } from './fbxLoaderDiagnostics';
+import {
+  applyPairedBodyMaskForRoot,
+  buildPairedBodyMasks,
+  refreshPairedBodyMaskFromMeshes,
+} from './pairedBodyMask';
+import { sanitizeAvatarMaterials } from './avatarMaterials';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { TGALoader } from 'three/addons/loaders/TGALoader.js';
 import {
@@ -3456,396 +3462,11 @@ function computeBoxOverlapRatio(a: THREE.Box3, b: THREE.Box3): { iou: number; yO
   };
 }
 
-function isPairedClothingMesh(obj: THREE.Object3D): obj is THREE.SkinnedMesh {
-  if (!(obj instanceof THREE.SkinnedMesh)) return false;
-  if (obj.userData.__sanctuaryClothingAttachment) return true;
-  const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
-  return materials.some((material) => {
-    const name = material?.name ?? '';
-    return /(?:^|[_\s])CLOTH(?:[_\s)]|$)/i.test(name) ||
-      /(?:^|[_\s])(?:SOCKS?|STOCKINGS?|GLOVES?|MITTENS?|SHOES?|BOOTS?)(?:[_\s)]|$)/i.test(name);
-  });
-}
-
-type PairedBodyMaskState = {
-  originalGeometry: THREE.BufferGeometry;
-  masksByGarment: Map<THREE.Object3D, Set<number>>;
-  maskedGeometry?: THREE.BufferGeometry;
-};
-
-function restorePairedBodyGeometry(body: THREE.SkinnedMesh): void {
-  const state = body.userData.__sanctuaryPairedBodyMask as PairedBodyMaskState | undefined;
-  if (!state) return;
-  if (body.geometry !== state.originalGeometry) body.geometry = state.originalGeometry;
-  state.maskedGeometry?.dispose();
-  state.maskedGeometry = undefined;
-}
-
-export function applyPairedBodyMaskForRoot(root: THREE.Group): void {
-  root.updateMatrixWorld(true);
-  const bodies: THREE.SkinnedMesh[] = [];
-  const pairedCutBodies: THREE.SkinnedMesh[] = [];
-  const garments: THREE.SkinnedMesh[] = [];
-  root.traverse((obj) => {
-    if (!(obj instanceof THREE.SkinnedMesh)) return;
-    if (obj.userData.__sanctuaryPairedCutBody) pairedCutBodies.push(obj);
-    else if (isPairedClothingMesh(obj)) garments.push(obj);
-    else if (/^Body_\(merged\)$/i.test(obj.name) ||
-      /Body_00_.*SKIN/i.test((Array.isArray(obj.material) ? obj.material : [obj.material]).map((m) => m?.name ?? '').join(' '))) {
-      bodies.push(obj);
-    }
-  });
-
-  for (const obj of [...bodies, ...pairedCutBodies, ...garments]) {
-    obj.userData.__sanctuaryPairedMaskRoot = root;
-  }
-
-  // The secondary export is a cutout reference only. Never swap it in as the
-  // rendered body: it contains the union of every creator-authored clothing cut.
-  for (const body of pairedCutBodies) body.visible = false;
-  for (const body of bodies) {
-    if (body.userData.__sanctuaryOriginalPairedBodyVisible === undefined) {
-      body.userData.__sanctuaryOriginalPairedBodyVisible = body.visible;
-    }
-    body.visible = Boolean(body.userData.__sanctuaryOriginalPairedBodyVisible);
-  }
-
-  const visibleGarments = garments.filter((garment) => isHierarchyVisible(garment, root));
-  const visibleShoes = visibleGarments.some((garment) =>
-    /shoe|boot|sneaker|heel|sandal|footwear|靴/i.test(
-      `${garment.name} ${(Array.isArray(garment.material) ? garment.material : [garment.material]).map((m) => m?.name ?? '').join(' ')}`
-    )
-  );
-
-  // VRoid can export toenails as independent renderers. Hide only explicitly
-  // identified toenail renderers while shoes are equipped.
-  root.traverse((obj) => {
-    if (!(obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh)) return;
-    const label = `${obj.name} ${(Array.isArray(obj.material) ? obj.material : [obj.material]).map((m) => m?.name ?? '').join(' ')}`;
-    if (!/toe.?nail|toenail|nail.*toe|toe.*nail/i.test(label)) return;
-    if (obj.userData.__sanctuaryOriginalToeNailVisible === undefined) {
-      obj.userData.__sanctuaryOriginalToeNailVisible = obj.visible;
-    }
-    obj.visible = Boolean(obj.userData.__sanctuaryOriginalToeNailVisible) && !visibleShoes;
-  });
-
-  for (const body of bodies) {
-    const state = body.userData.__sanctuaryPairedBodyMask as PairedBodyMaskState | undefined;
-    if (!state) continue;
-    const activeMasks = visibleGarments
-      .map((garment) => state.masksByGarment.get(garment))
-      .filter((mask): mask is Set<number> => Boolean(mask && mask.size));
-    if (activeMasks.length === 0) {
-      restorePairedBodyGeometry(body);
-      continue;
-    }
-
-    const hiddenTriangles = new Set<number>();
-    activeMasks.forEach((mask) => mask.forEach((triangle) => hiddenTriangles.add(triangle)));
-    if (hiddenTriangles.size === 0) {
-      restorePairedBodyGeometry(body);
-      continue;
-    }
-
-    const geometry = state.originalGeometry;
-    const sourceIndex = geometry.index;
-    const position = geometry.getAttribute('position');
-    if (!position) continue;
-    const indexCount = sourceIndex?.count ?? position.count;
-    const getIndex = (i: number) => sourceIndex ? sourceIndex.getX(i) : i;
-    const groups = geometry.groups.length
-      ? geometry.groups.map((group) => ({
-          start: group.start,
-          count: group.count,
-          materialIndex: group.materialIndex ?? 0,
-        }))
-      : [{ start: 0, count: indexCount, materialIndex: 0 }];
-    const filteredIndices: number[] = [];
-    const filteredGroups: Array<{ start: number; count: number; materialIndex: number }> = [];
-    for (const group of groups) {
-      const groupStart = filteredIndices.length;
-      const end = Math.min(indexCount, group.start + group.count);
-      for (let i = Math.max(0, group.start); i + 2 < end; i += 3) {
-        const sourceTriangle = Math.floor(i / 3);
-        if (hiddenTriangles.has(sourceTriangle)) continue;
-        filteredIndices.push(getIndex(i), getIndex(i + 1), getIndex(i + 2));
-      }
-      if (filteredIndices.length > groupStart) {
-        filteredGroups.push({
-          start: groupStart,
-          count: filteredIndices.length - groupStart,
-          materialIndex: group.materialIndex,
-        });
-      }
-    }
-
-    if (state.maskedGeometry) state.maskedGeometry.dispose();
-    const masked = geometry.clone();
-    masked.setIndex(new THREE.BufferAttribute(new Uint32Array(filteredIndices), 1));
-    masked.clearGroups();
-    filteredGroups.forEach((group) => masked.addGroup(group.start, group.count, group.materialIndex));
-    masked.computeBoundingSphere();
-    body.geometry = masked;
-    state.maskedGeometry = masked;
-  }
-}
-
-export function buildPairedBodyMasks(root: THREE.Group): void {
-  root.updateMatrixWorld(true);
-  const bodyMeshes: THREE.SkinnedMesh[] = [];
-  const precutBodyMeshes: THREE.SkinnedMesh[] = [];
-  const garmentMeshes: THREE.SkinnedMesh[] = [];
-  root.traverse((obj) => {
-    if (!(obj instanceof THREE.SkinnedMesh)) return;
-    if (obj.userData.__sanctuaryPairedCutBody) precutBodyMeshes.push(obj);
-    else if (isPairedClothingMesh(obj)) garmentMeshes.push(obj);
-    else if (/^Body_\(merged\)$/i.test(obj.name) ||
-      /Body_00_.*SKIN/i.test((Array.isArray(obj.material) ? obj.material : [obj.material]).map((m) => m?.name ?? '').join(' '))) {
-      bodyMeshes.push(obj);
-    }
-  });
-  if (!bodyMeshes.length || !garmentMeshes.length) return;
-
-  // Surface matching uses SkinnedMesh.getVertexPosition(), which reads the
-  // skeleton's cached boneMatrices. Updating only Object3D world matrices is
-  // insufficient immediately after two VRMs have been rebound: those cached
-  // matrices can still describe the source VRM pose. Refresh every participating
-  // skeleton before sampling the base body, creator-cut reference and garments.
-  const maskMeshes = [...bodyMeshes, ...precutBodyMeshes, ...garmentMeshes];
-  for (const mesh of maskMeshes) {
-    mesh.updateMatrixWorld(true);
-    mesh.skeleton?.update();
-  }
-
-  const cellSize = 0.025;
-  const referenceDistance = 0.02;
-  const garmentDistance = 0.075;
-  type SurfaceSample = { point: THREE.Vector3; normal: THREE.Vector3 };
-  type SurfaceBuckets = Map<string, SurfaceSample[]>;
-  const cellKey = (x: number, y: number, z: number) => `${x},${y},${z}`;
-  const cellOf = (p: THREE.Vector3) => [
-    Math.floor(p.x / cellSize), Math.floor(p.y / cellSize), Math.floor(p.z / cellSize),
-  ] as const;
-  const tmpA = new THREE.Vector3();
-  const tmpB = new THREE.Vector3();
-  const tmpC = new THREE.Vector3();
-  const centroid = new THREE.Vector3();
-  const faceNormal = new THREE.Vector3();
-  const edgeA = new THREE.Vector3();
-  const edgeB = new THREE.Vector3();
-  const getSkinnedWorldVertex = (
-    mesh: THREE.SkinnedMesh,
-    vertexIndex: number,
-    target: THREE.Vector3
-  ): THREE.Vector3 => mesh.getVertexPosition(vertexIndex, target).applyMatrix4(mesh.matrixWorld);
-
-  const buildSurfaceBuckets = (mesh: THREE.SkinnedMesh): SurfaceBuckets => {
-    const buckets: SurfaceBuckets = new Map();
-    const geometry = mesh.geometry;
-    const position = geometry.getAttribute('position');
-    if (!position) return buckets;
-    const index = geometry.index;
-    const count = index?.count ?? position.count;
-    const addSample = (point: THREE.Vector3, normal: THREE.Vector3) => {
-      const [x, y, z] = cellOf(point);
-      const key = cellKey(x, y, z);
-      const bucket = buckets.get(key);
-      const sample = { point: point.clone(), normal: normal.clone() };
-      if (bucket) bucket.push(sample);
-      else buckets.set(key, [sample]);
-    };
-    for (let i = 0; i + 2 < count; i += 3) {
-      const ia = index ? index.getX(i) : i;
-      const ib = index ? index.getX(i + 1) : i + 1;
-      const ic = index ? index.getX(i + 2) : i + 2;
-      getSkinnedWorldVertex(mesh, ia, tmpA);
-      getSkinnedWorldVertex(mesh, ib, tmpB);
-      getSkinnedWorldVertex(mesh, ic, tmpC);
-      edgeA.subVectors(tmpB, tmpA);
-      edgeB.subVectors(tmpC, tmpA);
-      faceNormal.crossVectors(edgeA, edgeB).normalize();
-      if (faceNormal.lengthSq() < 0.5) continue;
-      centroid.copy(tmpA).add(tmpB).add(tmpC).multiplyScalar(1 / 3);
-      addSample(tmpA, faceNormal);
-      addSample(tmpB, faceNormal);
-      addSample(tmpC, faceNormal);
-      addSample(centroid, faceNormal);
-      addSample(tmpA.clone().add(tmpB).multiplyScalar(0.5), faceNormal);
-      addSample(tmpB.clone().add(tmpC).multiplyScalar(0.5), faceNormal);
-      addSample(tmpC.clone().add(tmpA).multiplyScalar(0.5), faceNormal);
-    }
-    return buckets;
-  };
-
-  const nearestSurfaceDistance = (
-    point: THREE.Vector3,
-    normal: THREE.Vector3,
-    buckets: SurfaceBuckets,
-    maxDistance: number,
-    normalMode: 'same' | 'either'
-  ): number => {
-    const [cx, cy, cz] = cellOf(point);
-    const reach = Math.ceil(maxDistance / cellSize);
-    let best = Infinity;
-    for (let dx = -reach; dx <= reach; dx++) {
-      for (let dy = -reach; dy <= reach; dy++) {
-        for (let dz = -reach; dz <= reach; dz++) {
-          const samples = buckets.get(cellKey(cx + dx, cy + dy, cz + dz));
-          if (!samples) continue;
-          for (const sample of samples) {
-            const distance = point.distanceTo(sample.point);
-            if (distance > maxDistance || distance >= best) continue;
-            const dot = normal.dot(sample.normal);
-            if (normalMode === 'same' ? dot < 0.45 : Math.abs(dot) < 0.25) continue;
-            best = distance;
-          }
-        }
-      }
-    }
-    return best;
-  };
-
-  const referenceBuckets: SurfaceBuckets[] = precutBodyMeshes.map(buildSurfaceBuckets).filter((buckets) => buckets.size > 0);
-  const garmentBuckets = new Map<THREE.SkinnedMesh, SurfaceBuckets>(
-    garmentMeshes.map((garment) => [garment, buildSurfaceBuckets(garment)])
-  );
-  logDiagnostic('info', 'model-fit', 'Paired VRoid mask surfaces sampled from refreshed skeleton poses', {
-    bodyMeshes: bodyMeshes.map((mesh) => ({ name: mesh.name, vertices: mesh.geometry.getAttribute('position')?.count ?? 0 })),
-    precutReferenceMeshes: precutBodyMeshes.map((mesh) => ({ name: mesh.name, vertices: mesh.geometry.getAttribute('position')?.count ?? 0 })),
-    garments: garmentMeshes.map((mesh) => ({
-      name: mesh.name,
-      materials: (Array.isArray(mesh.material) ? mesh.material : [mesh.material]).map((material) => material?.name ?? ''),
-      vertices: mesh.geometry.getAttribute('position')?.count ?? 0,
-    })),
-    referenceBucketCount: referenceBuckets.reduce((sum, buckets) => sum + buckets.size, 0),
-    garmentBucketCount: Array.from(garmentBuckets.values()).reduce((sum, buckets) => sum + buckets.size, 0),
-    referenceDistanceMeters: referenceDistance,
-    garmentAssignmentDistanceMeters: garmentDistance,
-  });
-
-  for (const body of bodyMeshes) {
-    body.userData.__sanctuaryPairedBodyMask = {
-      originalGeometry: body.geometry,
-      masksByGarment: new Map<THREE.Object3D, Set<number>>(),
-    } satisfies PairedBodyMaskState;
-    body.userData.__sanctuaryPairedMaskRoot = root;
-    const geometry = body.geometry;
-    const position = geometry.getAttribute('position');
-    if (!position) continue;
-    const index = geometry.index;
-    const count = index?.count ?? position.count;
-
-    for (let i = 0, triangle = 0; i + 2 < count; i += 3, triangle++) {
-      const ia = index ? index.getX(i) : i;
-      const ib = index ? index.getX(i + 1) : i + 1;
-      const ic = index ? index.getX(i + 2) : i + 2;
-      getSkinnedWorldVertex(body, ia, tmpA);
-      getSkinnedWorldVertex(body, ib, tmpB);
-      getSkinnedWorldVertex(body, ic, tmpC);
-      edgeA.subVectors(tmpB, tmpA);
-      edgeB.subVectors(tmpC, tmpA);
-      faceNormal.crossVectors(edgeA, edgeB).normalize();
-      if (faceNormal.lengthSq() < 0.5) continue;
-      centroid.copy(tmpA).add(tmpB).add(tmpC).multiplyScalar(1 / 3);
-
-      // First compare against VRoid's own pre-cut skin. Triangles still present
-      // there are never hidden. Only triangles absent from that reference are
-      // eligible for transfer to the complete body.
-      if (referenceBuckets.length > 0) {
-        const existsInPrecut = referenceBuckets.some((buckets) =>
-          nearestSurfaceDistance(centroid, faceNormal, buckets, referenceDistance, 'same') !== Infinity
-        );
-        if (existsInPrecut) continue;
-
-        // A missing triangle can be covered by more than one garment surface.
-        // Record it in every matching garment mask so each toggle remains
-        // independent and the active masks combine as a union.
-        for (const [garment, buckets] of garmentBuckets) {
-          const distance = nearestSurfaceDistance(centroid, faceNormal, buckets, garmentDistance, 'either');
-          if (distance === Infinity) continue;
-          const state = body.userData.__sanctuaryPairedBodyMask as PairedBodyMaskState;
-          let mask = state.masksByGarment.get(garment);
-          if (!mask) {
-            mask = new Set<number>();
-            state.masksByGarment.set(garment, mask);
-          }
-          mask.add(triangle);
-        }
-        continue;
-      }
-
-      // Fallback for pairs without a usable creator-cut skin reference:
-      // retain the previous garment-surface coverage method.
-      garmentBuckets.forEach((buckets, garment) => {
-        if (
-          nearestSurfaceDistance(tmpA, faceNormal, buckets, referenceDistance, 'either') !== Infinity &&
-          nearestSurfaceDistance(tmpB, faceNormal, buckets, referenceDistance, 'either') !== Infinity &&
-          nearestSurfaceDistance(tmpC, faceNormal, buckets, referenceDistance, 'either') !== Infinity
-        ) {
-          const state = body.userData.__sanctuaryPairedBodyMask as PairedBodyMaskState;
-          let mask = state.masksByGarment.get(garment);
-          if (!mask) {
-            mask = new Set<number>();
-            state.masksByGarment.set(garment, mask);
-          }
-          mask.add(triangle);
-        }
-      });
-    }
-  }
-
-  applyPairedBodyMaskForRoot(root);
-  const perGarment: Record<string, number> = {};
-  let totalHidden = 0;
-  bodyMeshes.forEach((body) => {
-    const state = body.userData.__sanctuaryPairedBodyMask as PairedBodyMaskState;
-    state.masksByGarment.forEach((mask, garment) => {
-      const garmentMesh = garment as THREE.SkinnedMesh;
-      const label = `${garmentMesh.name}:${(Array.isArray(garmentMesh.material) ? garmentMesh.material : [garmentMesh.material]).map((m) => m?.name ?? '').join(',')}`;
-      perGarment[label] = (perGarment[label] ?? 0) + mask.size;
-    });
-    const union = new Set<number>();
-    visibleGarmentsForMask(root).forEach((garment) => {
-      state.masksByGarment.get(garment)?.forEach((triangle) => union.add(triangle));
-    });
-    totalHidden += union.size;
-  });
-  logDiagnostic('info', 'model-fit', 'Reversible paired VRoid body masks prepared', {
-    bodyMeshCount: bodyMeshes.length,
-    precutReferenceMeshCount: precutBodyMeshes.length,
-    garmentMeshCount: garmentMeshes.length,
-    visibleGarmentCount: visibleGarmentsForMask(root).length,
-    hiddenBodyTriangleCount: totalHidden,
-    perGarmentHiddenTriangleCounts: perGarment,
-    referenceDistanceMeters: referenceDistance,
-    garmentAssignmentDistanceMeters: garmentDistance,
-    method: referenceBuckets.length > 0
-      ? 'authoritative-precut-body-difference+nearest-garment-assignment'
-      : 'garment-surface-coverage-fallback',
-  });
-}
-
-function visibleGarmentsForMask(root: THREE.Group): THREE.SkinnedMesh[] {
-  const result: THREE.SkinnedMesh[] = [];
-  root.traverse((obj) => {
-    if (isPairedClothingMesh(obj) && isHierarchyVisible(obj, root)) {
-      result.push(obj);
-    }
-  });
-  return result;
-}
-
-export function refreshPairedBodyMaskFromMeshes(meshesById: Map<string, THREE.Object3D[]>): void {
-  const objects = new Set<THREE.Object3D>();
-  meshesById.forEach((items) => items.forEach((item) => objects.add(item)));
-  for (const obj of objects) {
-    const root = obj.userData.__sanctuaryPairedMaskRoot as THREE.Group | undefined;
-    if (root) {
-      applyPairedBodyMaskForRoot(root);
-      return;
-    }
-  }
-}
+export {
+  applyPairedBodyMaskForRoot,
+  buildPairedBodyMasks,
+  refreshPairedBodyMaskFromMeshes,
+} from './pairedBodyMask';
 
 function attachExtraModelToPrimary(
   primaryRoot: THREE.Group,
@@ -4367,7 +3988,7 @@ function attachExtraModelToPrimary(
       // garments, so swapping this renderer in/out is more faithful than
       // attempting to infer the cut from garment proximity.
       const hasSkinMaterial = materialNames.some((name) => /SKIN/i.test(name));
-      const isCanonicalVroidBodyRenderer = /^Body_\(merged\)(?:_2)?$/i.test(mName);
+      const isCanonicalVroidBodyRenderer = /^Body_\(merged\)(?:_\d+)?$/i.test(mName);
       const isPrecutSkinBody =
         preserveWearablesOnly &&
         !isWearableMesh &&
@@ -4380,7 +4001,14 @@ function attachExtraModelToPrimary(
 
       // A paired clothing VRM contributes wearables plus its creator-cut skin.
       const discardFromClothingSource = preserveWearablesOnly && !isWearableMesh && !isPrecutSkinBody;
-      if (preserveWearablesOnly && isWearableMesh) obj.userData.__sanctuaryClothingAttachment = true;
+      const isHairOrHeadAccessory =
+        /hair|wig|bang|braid|ponytail|ahoge|hat|glass|necklace|choker|bracelet|horn|tail|wing/i.test(mName);
+      const isClothingWearable =
+        (hasVrmClothingMaterial ||
+          isWearableOutfitRegionMeshName(mName) ||
+          /shoe|boot|sock|stocking|glove|mitt|belt/i.test(mName)) &&
+        !isHairOrHeadAccessory;
+      if (preserveWearablesOnly && isClothingWearable) obj.userData.__sanctuaryClothingAttachment = true;
       if (!isPrecutSkinBody && (isExactNamedMeshDuplicate || isOverlappingAnatomicalDuplicate && !preserveWearablesOnly || discardFromClothingSource)) {
         duplicateMeshCount++;
         duplicateMeshSet.add(obj);
@@ -6028,6 +5656,7 @@ export async function loadAvatarFromRecord(
 
   // Final unified non-overlap pass: guarantee only ONE winning outfit/hair layer stays visible on top while keeping conflicting outfits toggleable!
   resolveOverlappingMergedLayers(innerRoot, activeSet, hiddenSet, vrcDefaultOffSet);
+  sanitizeAvatarMaterials(innerRoot);
   buildPairedBodyMasks(innerRoot);
   applyPairedBodyMaskForRoot(innerRoot);
 

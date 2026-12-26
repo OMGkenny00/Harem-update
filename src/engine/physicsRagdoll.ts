@@ -29,6 +29,15 @@ import {
   SoftPhysicsUniforms,
   stepSoftBodyPhysics,
 } from './softBodyPhysics';
+import { refreshAvatarSkeletons } from './pairedBodyMask';
+import {
+  clampCharacterScale,
+  clampChestScale,
+  isFacialSleepMode,
+  isWaistOnlyGrabMode,
+  shouldLookAtPlayerByDefault,
+  usesDynamicRagdoll,
+} from './sandboxFeatures';
 
 export const COLLISION_GROUP_ENV = 1;
 const PART_GROUP_BIT: Record<RagdollPartKey, number> = {
@@ -263,6 +272,9 @@ export interface PhysicsCharacterInstance {
   isFromPool: boolean;
   mode: CharacterPhysicsMode;
   scale: number;
+  chestScale: number;
+  restChestScale: THREE.Vector3 | null;
+  restUpperChestScale: THREE.Vector3 | null;
   vrm: VRM | null;
   visualRoot: THREE.Group;
   colliderProxyGroup: THREE.Group;
@@ -619,7 +631,7 @@ export class SanctuaryPhysicsWorld {
     this.world.addEventListener('preStep', () => {
       for (let i = 0; i < this.activeStepInsts.length; i++) {
         const inst = this.activeStepInsts[i];
-        if (inst.mode === 'sleep' && inst.constraintsAttached && inst.jointLimits.length > 0) {
+        if (usesDynamicRagdoll(inst.mode) && inst.constraintsAttached && inst.jointLimits.length > 0) {
           this.enforceRagdollJointLimits(inst);
         }
       }
@@ -2749,6 +2761,9 @@ export class SanctuaryPhysicsWorld {
       isFromPool,
       mode: 'sleep',
       scale: 1.0,
+      chestScale: 1.0,
+      restChestScale: bones.chest ? bones.chest.scale.clone() : null,
+      restUpperChestScale: bones.upperChest ? bones.upperChest.scale.clone() : null,
       vrm: asset.vrm,
       visualRoot,
       colliderProxyGroup,
@@ -3213,7 +3228,7 @@ export class SanctuaryPhysicsWorld {
     inst: PhysicsCharacterInstance,
     enabled: boolean
   ): void {
-    if (inst.mode === 'sleep') {
+    if (isFacialSleepMode(inst.mode)) {
       inst.lookAtPlayer = false;
       return;
     }
@@ -3227,7 +3242,7 @@ export class SanctuaryPhysicsWorld {
     inst: PhysicsCharacterInstance,
     enabled: boolean
   ): void {
-    if (inst.mode === 'sleep') {
+    if (usesDynamicRagdoll(inst.mode)) {
       inst.thrustEnabled = false;
       inst.thrustPhase = 0;
       return;
@@ -3276,13 +3291,13 @@ export class SanctuaryPhysicsWorld {
     });
     const pelvis = inst.bodies.pelvis;
 
-    if (mode === 'sleep') {
-      // No animations (thrust, head-follow gaze, facial reactions) play in ragdoll sleep mode
+    if (usesDynamicRagdoll(mode)) {
+      // Dynamic ragdoll modes keep animation overlays off so the solver can settle.
       inst.thrustEnabled = false;
       inst.thrustPhase = 0;
-      inst.lookAtPlayer = false;
+      inst.lookAtPlayer = shouldLookAtPlayerByDefault(mode);
       inst.grabReaction = 0;
-      if (prevMode !== 'sleep') {
+      if (!usesDynamicRagdoll(prevMode)) {
         this.syncRagdollBodiesFromBones(inst);
       }
       ALL_PART_KEYS.forEach((k) => {
@@ -3328,6 +3343,7 @@ export class SanctuaryPhysicsWorld {
         pelvis.position.y = targetOffset;
       }
       this.clampHorizontalInPlace(pelvis.position, 0.24 * inst.scale, this.currentTheme);
+      inst.lookAtPlayer = shouldLookAtPlayerByDefault(mode) || mode === 'awake';
     }
   }
 
@@ -3353,7 +3369,7 @@ export class SanctuaryPhysicsWorld {
       q.normalize();
     };
 
-    if (inst.mode === 'sleep') {
+    if (usesDynamicRagdoll(inst.mode)) {
       // Rotate entire sleeping ragdoll smoothly around pelvis center
       _tmpDeltaQuat.identity();
       applyRot(_tmpDeltaQuat);
@@ -3409,7 +3425,7 @@ export class SanctuaryPhysicsWorld {
     inst.poseRootQuat.identity();
     inst.pinnedParts.clear();
     inst.pinnedAnchors = {};
-    if (inst.mode !== 'sleep') {
+    if (!usesDynamicRagdoll(inst.mode)) {
       const minY = this.getPoseFloorOffset(inst);
       if (inst.bodies.pelvis.position.y < minY) {
         inst.bodies.pelvis.position.y = minY;
@@ -3470,7 +3486,7 @@ export class SanctuaryPhysicsWorld {
     inst.pinnedParts.clear();
     inst.pinnedAnchors = {};
     inst.sleepCalmAccum = 0;
-    if (inst.mode === 'sleep') {
+    if (usesDynamicRagdoll(inst.mode)) {
       ALL_PART_KEYS.forEach((k) => {
         const b = inst.bodies[k];
         b.type = CANNON.Body.DYNAMIC;
@@ -3498,7 +3514,7 @@ export class SanctuaryPhysicsWorld {
     newScale: number
   ): void {
     const prevScale = inst.scale;
-    const clamped = Math.max(0.25, Math.min(1.4, newScale));
+    const clamped = clampCharacterScale(newScale);
     inst.scale = clamped;
     inst.visualRoot.scale.setScalar(clamped);
     inst.colliderProxyGroup.scale.setScalar(1);
@@ -3531,7 +3547,7 @@ export class SanctuaryPhysicsWorld {
         b.updateBoundingRadius();
         b.updateMassProperties();
       }
-      if (inst.mode === 'sleep' && k !== 'pelvis') {
+      if (usesDynamicRagdoll(inst.mode) && k !== 'pelvis') {
         b.position.set(
           px + (b.position.x - px) * ratio,
           Math.max(0.05, py + (b.position.y - py) * ratio),
@@ -3556,11 +3572,64 @@ export class SanctuaryPhysicsWorld {
       );
     });
 
-    if (inst.mode !== 'sleep') {
+    if (!usesDynamicRagdoll(inst.mode)) {
       if (inst.bodies.pelvis.position.y < 0.04) {
         inst.bodies.pelvis.position.y = 0.04;
       }
     }
+    this.applyChestScale(inst);
+  }
+
+  public setCharacterChestScale(
+    inst: PhysicsCharacterInstance,
+    newScale: number
+  ): void {
+    inst.chestScale = clampChestScale(newScale);
+    this.applyChestScale(inst);
+  }
+
+  private applyChestScale(inst: PhysicsCharacterInstance): void {
+    if (inst.bones.chest && inst.restChestScale) {
+      inst.bones.chest.scale.set(
+        inst.restChestScale.x * inst.chestScale,
+        inst.restChestScale.y * inst.chestScale,
+        inst.restChestScale.z * inst.chestScale
+      );
+    }
+    if (inst.bones.upperChest && inst.restUpperChestScale) {
+      inst.bones.upperChest.scale.set(
+        inst.restUpperChestScale.x * inst.chestScale,
+        inst.restUpperChestScale.y * inst.chestScale,
+        inst.restUpperChestScale.z * inst.chestScale
+      );
+    }
+  }
+
+  public placeCharacterOnSurface(
+    inst: PhysicsCharacterInstance,
+    theme: RoomTheme = 'loft'
+  ): void {
+    const pelvis = inst.bodies.pelvis;
+    const surfaceY = this.getSurfaceHeightUnder(pelvis.position.x, Math.max(pelvis.position.y, 1.2), pelvis.position.z);
+    const targetY = surfaceY + this.getPoseFloorOffset(inst);
+    if (usesDynamicRagdoll(inst.mode)) {
+      const lift = targetY - pelvis.position.y;
+      ALL_PART_KEYS.forEach((key) => {
+        inst.bodies[key].position.y += lift;
+        inst.bodies[key].velocity.set(0, 0, 0);
+        inst.bodies[key].angularVelocity.set(0, 0, 0);
+      });
+    } else {
+      pelvis.position.y = targetY;
+      pelvis.velocity.set(0, 0, 0);
+    }
+    this.clampHorizontalInPlace(pelvis.position, 0.24 * inst.scale, theme);
+    logDiagnostic('info', 'scene-interaction', 'Character placed on nearest supporting surface', {
+      instanceId: inst.instanceId,
+      surfaceY,
+      targetY,
+      mode: inst.mode,
+    });
   }
 
   public dropAboveFloor(
@@ -3581,7 +3650,7 @@ export class SanctuaryPhysicsWorld {
     );
     const dx = clamped.x - p.x;
     const dz = clamped.z - p.z;
-    if (inst.mode !== 'sleep') {
+    if (!usesDynamicRagdoll(inst.mode)) {
       inst.bodies.pelvis.position.set(
         clamped.x,
         Math.max(p.y, this.getPoseFloorOffset(inst) + 0.45),
@@ -3621,7 +3690,7 @@ export class SanctuaryPhysicsWorld {
     const b = inst.bodies[key];
     inst.pinnedParts.add(key);
     inst.pinnedAnchors[key] = new THREE.Vector3(b.position.x, b.position.y, b.position.z);
-    if (inst.mode === 'sleep') {
+    if (usesDynamicRagdoll(inst.mode)) {
       b.type = CANNON.Body.KINEMATIC;
       b.collisionFilterMask = 0;
       b.velocity.set(0, 0, 0);
@@ -3637,6 +3706,9 @@ export class SanctuaryPhysicsWorld {
     worldQuat?: THREE.Quaternion
   ): void {
     this.endGrab(grabId);
+    if (isWaistOnlyGrabMode(inst.mode) && partKey !== 'moveRing' && partKey !== 'pelvis') {
+      partKey = 'pelvis';
+    }
     const pinMode = this.grabBehavior === 'pin';
     logDiagnostic('info', 'ragdoll', 'Body part grab started', {
       instanceId: inst.instanceId,
@@ -3646,14 +3718,14 @@ export class SanctuaryPhysicsWorld {
       grabBehavior: pinMode ? 'pin' : 'physics',
       hitPoint: [worldHitPoint.x, worldHitPoint.y, worldHitPoint.z],
     });
-    inst.grabReaction = inst.mode === 'sleep' ? 0 : 1.0;
+    inst.grabReaction = usesDynamicRagdoll(inst.mode) ? 0 : 1.0;
     inst.poseDropping = false;
     inst.poseDropVelY = 0;
     inst.sleepCalmAccum = 0;
 
     if (partKey === 'moveRing') {
       // Whole-body floor ring translation in both Sleep and Pose modes!
-      if (inst.mode === 'sleep') {
+      if (usesDynamicRagdoll(inst.mode)) {
         ALL_PART_KEYS.forEach((k) => {
           const b = inst.bodies[k];
           b.velocity.set(0, 0, 0);
@@ -3681,7 +3753,7 @@ export class SanctuaryPhysicsWorld {
         currentCtrlQuat: worldQuat ? worldQuat.clone() : new THREE.Quaternion(),
         hasCtrlQuat: Boolean(worldQuat),
         startPartQuat:
-          inst.mode === 'sleep'
+          usesDynamicRagdoll(inst.mode)
             ? new THREE.Quaternion(
                 pelvis.quaternion.x,
                 pelvis.quaternion.y,
@@ -3696,7 +3768,7 @@ export class SanctuaryPhysicsWorld {
 
     const heldKey: RagdollPartKey = partKey;
 
-    if (inst.mode === 'sleep') {
+    if (usesDynamicRagdoll(inst.mode)) {
       if (pinMode) {
         // Pin ONLY the grabbed body part so individual limbs, head, or torso can be pinned independently
         this.setPartPinned(inst, heldKey);
@@ -3723,7 +3795,7 @@ export class SanctuaryPhysicsWorld {
     }
 
     const targetBody = inst.bodies[heldKey];
-    if (inst.mode === 'sleep' && heldKey !== 'pelvis') {
+    if (usesDynamicRagdoll(inst.mode) && heldKey !== 'pelvis') {
       _tmpQuat.set(
         targetBody.quaternion.x,
         targetBody.quaternion.y,
@@ -3740,9 +3812,9 @@ export class SanctuaryPhysicsWorld {
     );
 
     let startPartQuat = new THREE.Quaternion();
-    if (inst.mode !== 'sleep' && heldKey === 'pelvis') {
+    if (!usesDynamicRagdoll(inst.mode) && heldKey === 'pelvis') {
       startPartQuat.copy(inst.poseRootQuat);
-    } else if (inst.mode === 'sleep') {
+    } else if (usesDynamicRagdoll(inst.mode)) {
       startPartQuat.set(
         targetBody.quaternion.x,
         targetBody.quaternion.y,
@@ -3820,7 +3892,7 @@ export class SanctuaryPhysicsWorld {
     inst.bodies.pelvis.angularDamping = 0.64;
 
     if (entry.partKey === 'moveRing') {
-      if (inst.mode === 'sleep') {
+      if (usesDynamicRagdoll(inst.mode)) {
         if (entry.wasPinMode || this.grabBehavior === 'pin') {
           ALL_PART_KEYS.forEach((k) => this.setPartPinned(inst, k));
         } else {
@@ -3848,7 +3920,7 @@ export class SanctuaryPhysicsWorld {
       heldBody.linearDamping = 0.28;
       heldBody.angularDamping = 0.64;
 
-      if (inst.mode !== 'sleep') {
+      if (!usesDynamicRagdoll(inst.mode)) {
         const pelvis = inst.bodies.pelvis;
         pelvis.type = CANNON.Body.KINEMATIC;
         pelvis.collisionFilterMask = 0;
@@ -5064,7 +5136,7 @@ export class SanctuaryPhysicsWorld {
     }
 
     // 2) Sleep mode: controller push wakes & imparts velocity/gravity fall cleanly
-    if (inst.mode === 'sleep') {
+    if (usesDynamicRagdoll(inst.mode)) {
       if (probes.length === 0) return softBoost;
       let anyWoken = false;
       for (let p = 0; p < ALL_PART_KEYS.length; p++) {
@@ -5381,7 +5453,7 @@ export class SanctuaryPhysicsWorld {
           clampedXZ.z += _obbPushW.z;
         }
 
-        if (inst.mode === 'sleep') {
+        if (usesDynamicRagdoll(inst.mode)) {
           _sleepHoldInsts.add(inst);
           const dx = clampedXZ.x - pelvis.position.x;
           const dy = desiredY - pelvis.position.y;
@@ -5453,7 +5525,7 @@ export class SanctuaryPhysicsWorld {
       const desiredY = Math.max(0.04, grab.targetPos.y - grab.offset.y);
       const desiredZ = grab.targetPos.z - grab.offset.z;
 
-      if (inst.mode !== 'sleep' && heldKey !== 'pelvis') {
+      if (!usesDynamicRagdoll(inst.mode) && heldKey !== 'pelvis') {
         // Pose Mode Limb/Head/Torso Dragging: aim directly at grab.targetPos so every part moves freely!
         this.applyPoseLimbAim(
           inst,
@@ -5466,7 +5538,7 @@ export class SanctuaryPhysicsWorld {
         return;
       }
 
-      if (inst.mode !== 'sleep' && heldKey === 'pelvis') {
+      if (!usesDynamicRagdoll(inst.mode) && heldKey === 'pelvis') {
         const clampedXZ = { x: desiredX, z: desiredZ };
         this.clampHorizontalInPlace(clampedXZ, 0.24 * inst.scale, this.currentTheme);
         b.position.set(clampedXZ.x, desiredY, clampedXZ.z);
@@ -5492,7 +5564,7 @@ export class SanctuaryPhysicsWorld {
           b.quaternion.set(_tmpQuat.x, _tmpQuat.y, _tmpQuat.z, _tmpQuat.w);
         }
 
-        if (inst.mode === 'sleep') {
+        if (usesDynamicRagdoll(inst.mode)) {
           inst.pinnedAnchors[heldKey] = new THREE.Vector3(desiredX, desiredY, desiredZ);
         }
         grab.prevBodyPos.set(desiredX, desiredY, desiredZ);
@@ -5568,7 +5640,7 @@ export class SanctuaryPhysicsWorld {
           b.quaternion.set(0, 0, 0, 1);
         }
       }
-      const isThrustActive = inst.mode !== 'sleep' && inst.thrustEnabled;
+      const isThrustActive = !usesDynamicRagdoll(inst.mode) && inst.thrustEnabled;
       if (isThrustActive) {
         inst.thrustPhase += delta * inst.thrustSpeed * Math.PI * 2 * 1.15;
       }
@@ -5584,7 +5656,7 @@ export class SanctuaryPhysicsWorld {
         ? Math.sin(phase - 0.78) + 0.18 * Math.sin((phase - 0.78) * 2 - 0.35)
         : 0;
 
-      if (inst.mode === 'sleep') {
+      if (usesDynamicRagdoll(inst.mode)) {
         // Keep all animations disabled in ragdoll sleep mode so body settles naturally
         inst.thrustPhase = 0;
 
@@ -5656,6 +5728,17 @@ export class SanctuaryPhysicsWorld {
 
         driveBone('pelvis', inst.bones.hips, true);
         driveBone('torso', inst.bones.spine ?? inst.bones.chest, true);
+        if (inst.bones.chest && inst.bones.chest !== inst.bones.spine) {
+          inst.bones.chest.updateMatrixWorld(true);
+        }
+        if (inst.bones.upperChest && inst.restUpperChestLocalQuat) {
+          inst.bones.upperChest.quaternion.copy(inst.restUpperChestLocalQuat);
+          inst.bones.upperChest.updateMatrixWorld(true);
+        }
+        if (inst.bones.neck && inst.restNeckLocalQuat) {
+          inst.bones.neck.quaternion.copy(inst.restNeckLocalQuat);
+          inst.bones.neck.updateMatrixWorld(true);
+        }
         driveBone('head', inst.bones.head, true);
         driveBone('leftUpperArm', inst.bones.leftUpperArm, true);
         driveBone('leftLowerArm', inst.bones.leftLowerArm, true);
@@ -5665,6 +5748,14 @@ export class SanctuaryPhysicsWorld {
         driveBone('leftShin', inst.bones.leftLowerLeg, true);
         driveBone('rightThigh', inst.bones.rightUpperLeg, true);
         driveBone('rightShin', inst.bones.rightLowerLeg, true);
+        if (inst.bones.leftFoot && inst.restFootLocalQuatL) {
+          inst.bones.leftFoot.quaternion.copy(inst.restFootLocalQuatL);
+          inst.bones.leftFoot.updateMatrixWorld(true);
+        }
+        if (inst.bones.rightFoot && inst.restFootLocalQuatR) {
+          inst.bones.rightFoot.quaternion.copy(inst.restFootLocalQuatR);
+          inst.bones.rightFoot.updateMatrixWorld(true);
+        }
 
         if (inst.clothBones.length > 0) {
           inst.visualRoot.updateMatrixWorld(true);
@@ -6393,7 +6484,7 @@ export class SanctuaryPhysicsWorld {
       const isGrabbingThisHead = Array.from(this.activeGrabs.values()).some(
         (g) => g.instance === inst && g.partKey === 'head'
       );
-      if (inst.mode !== 'sleep' && inst.lookAtPlayer && playerHeadPos && inst.bones.head && !isGrabbingThisHead) {
+      if (!isFacialSleepMode(inst.mode) && inst.lookAtPlayer && playerHeadPos && inst.bones.head && !isGrabbingThisHead) {
         inst.visualRoot.updateMatrixWorld(true);
         const headBone = inst.bones.head;
         const torsoNode = inst.bones.chest ?? inst.bones.spine ?? inst.bones.hips;
@@ -6459,7 +6550,10 @@ export class SanctuaryPhysicsWorld {
         }
       }
 
-      if (inst.mode !== 'sleep') {
+      this.applyChestScale(inst);
+      refreshAvatarSkeletons(inst.visualRoot);
+
+      if (!usesDynamicRagdoll(inst.mode)) {
         // Sync kinematic limb collider midpoints & orientations cleanly to posed bones
         inst.visualRoot.updateMatrixWorld(true);
         const syncBodyToBone = (
@@ -6503,7 +6597,7 @@ export class SanctuaryPhysicsWorld {
       // 2) Clamp velocities, progressively damp near-rest jitter, and settle ragdoll into true stillness
       const holdingThisSleep = _sleepHoldInsts.has(inst);
       let sleepAllSettledNow = false;
-      if (inst.mode === 'sleep') {
+      if (usesDynamicRagdoll(inst.mode)) {
         if (holdingThisSleep || elapsed <= inst.pushWakeUntil) {
           inst.sleepCalmAccum = 0;
         }
@@ -6596,12 +6690,12 @@ export class SanctuaryPhysicsWorld {
       );
 
       // 3) Damped 2nd-order Spring Physics for Hair, Clothing, Boob & Ass Jiggle (reactive to movement & contact)
-      let clothContactBoost = Math.max(inst.mode === 'sleep' ? 0 : inst.grabReaction * 0.45, pushSoftBoost);
+      let clothContactBoost = Math.max(usesDynamicRagdoll(inst.mode) ? 0 : inst.grabReaction * 0.45, pushSoftBoost);
       if (inst.clothBones.length > 0 && delta > 0.0001) {
         const dt = Math.min(delta, 0.033);
         const invDt = 1 / Math.max(0.004, dt);
         const subDt = dt * 0.5;
-        if (inst.mode === 'sleep') {
+        if (usesDynamicRagdoll(inst.mode)) {
           const pbq = inst.bodies.pelvis.quaternion;
           _tmpQuat.set(pbq.x, pbq.y, pbq.z, pbq.w);
           _tmpFwdW.copy(inst.avatarForward).applyQuaternion(_tmpQuat);
@@ -6609,7 +6703,7 @@ export class SanctuaryPhysicsWorld {
           _tmpFwdW.copy(inst.avatarForward).applyQuaternion(inst.poseRootQuat);
         }
         const thrustImpulseB =
-          inst.mode !== 'sleep' && inst.thrustEnabled
+          !usesDynamicRagdoll(inst.mode) && inst.thrustEnabled
             ? Math.cos(inst.thrustPhase) * inst.thrustSpeed
             : 0;
 
@@ -6638,13 +6732,13 @@ export class SanctuaryPhysicsWorld {
           }
 
           const isHairOrCloth = cb.kind === 'hair' || cb.kind === 'cloth';
-          const airDeadzone = inst.mode === 'sleep' ? 0.16 : 0.045;
+          const airDeadzone = usesDynamicRagdoll(inst.mode) ? 0.16 : 0.045;
           const airActivity = isHairOrCloth ? Math.max(0, boneSpeed - airDeadzone) * (cb.kind === 'hair' ? 0.38 : 0.28) : 0;
           const wakeX = airActivity > 0 ? Math.sin(elapsed * 2.3 + c * 0.7) * airActivity : 0;
           const wakeZ = airActivity > 0 ? Math.cos(elapsed * 2.0 + c * 0.9) * airActivity : 0;
 
           const sleepBoneCalm =
-            inst.mode === 'sleep' &&
+            usesDynamicRagdoll(inst.mode) &&
             !holdingThisSleep &&
             elapsed > inst.pushWakeUntil &&
             boneSpeed < 0.035 &&
@@ -6672,7 +6766,7 @@ export class SanctuaryPhysicsWorld {
               _clothAccel.x += wakeX;
               _clothAccel.z += wakeZ;
 
-              if ((cb.kind === 'boob' || cb.kind === 'ass') && (thrustImpulseB !== 0 || (inst.mode !== 'sleep' && inst.grabReaction > 0.05))) {
+              if ((cb.kind === 'boob' || cb.kind === 'ass') && (thrustImpulseB !== 0 || (!usesDynamicRagdoll(inst.mode) && inst.grabReaction > 0.05))) {
                 const signF = cb.kind === 'boob' ? -6.4 * Math.sqrt(inst.boobSizeScale) : 5.4;
                 const jigglePulse = thrustImpulseB + inst.grabReaction * 0.9 * Math.sin(elapsed * 18 + c);
                 _clothAccel.addScaledVector(_tmpFwdW, jigglePulse * signF);
@@ -6778,7 +6872,7 @@ export class SanctuaryPhysicsWorld {
               }
             }
 
-            if (inst.mode === 'sleep' && boneSpeed < 0.05 && clothContactBoost < 0.04) {
+            if (usesDynamicRagdoll(inst.mode) && boneSpeed < 0.05 && clothContactBoost < 0.04) {
               cb.tipVelW.multiplyScalar(0.35);
             }
             if (boneSpeed < 0.015 && cb.tipVelW.lengthSq() < 0.002) {
@@ -6860,7 +6954,7 @@ export class SanctuaryPhysicsWorld {
         elapsed,
         clothContactBoost,
         inst.boobSizeScale,
-        inst.mode === 'sleep'
+        usesDynamicRagdoll(inst.mode)
       );
 
       // 4) Run VRM expression/spring update safely (never let humanoid autoUpdate overwrite posed/sleeping raw bones!)
@@ -6870,7 +6964,7 @@ export class SanctuaryPhysicsWorld {
             inst.vrm.humanoid.autoUpdateHumanBones = false;
           }
           const sleepRestingCalm =
-            inst.mode === 'sleep' &&
+            usesDynamicRagdoll(inst.mode) &&
             (sleepAllSettledNow ||
               (!holdingThisSleep &&
                 elapsed > inst.pushWakeUntil &&
@@ -6925,7 +7019,7 @@ export class SanctuaryPhysicsWorld {
           : groundY + 0.014;
       inst.moveRingGroup.position.set(pelvisPos.x, ringY, pelvisPos.z);
       inst.moveRingGroup.scale.setScalar(Math.max(0.55, inst.scale));
-      if (inst.mode === 'sleep') {
+      if (usesDynamicRagdoll(inst.mode)) {
         const pbq = inst.bodies.pelvis.quaternion;
         _tmpQuat.set(pbq.x, pbq.y, pbq.z, pbq.w);
         _tmpFwdW.copy(inst.avatarForward).applyQuaternion(_tmpQuat);
@@ -6970,7 +7064,7 @@ export class SanctuaryPhysicsWorld {
     elapsed: number
   ): void {
     const life = inst.life;
-    const isSleeping = inst.mode === 'sleep';
+    const isSleeping = isFacialSleepMode(inst.mode);
     inst.grabReaction = isSleeping ? 0 : Math.max(0, inst.grabReaction - delta * 0.85);
 
     if (inst.nextBlinkAt < 0) {
