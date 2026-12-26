@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main, "fix/**", "feat/**"]
+    branches: [main, "fix/**", "feat/**", "cursor/**"]
 
 jobs:
   validate:
@@ -40,6 +40,9 @@ jobs:
 
       - name: FBX skinning integrity tests
         run: npm run test:fbx
+
+      - name: Full unit and integration tests
+        run: npm test
 
       - name: Production build
         run: npm run build

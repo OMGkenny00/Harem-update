@@ -4,6 +4,9 @@ export type LightingPreset = 'sunset' | 'night' | 'morning' | 'lofi';
 
 export type CharacterPhysicsMode =
   | 'sleep'
+  | 'awake'
+  | 'motion_gravity'
+  | 'motion_float'
   | 'stand'
   | 'sit'
   | 'kneel'
@@ -236,6 +239,7 @@ export interface SpawnedCharacterInfo {
   name: string;
   mode: CharacterPhysicsMode;
   scale: number;
+  chestScale: number;
   pinnedCount: number;
   lookAtPlayer: boolean;
   thrustEnabled: boolean;

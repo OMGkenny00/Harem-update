@@ -8,6 +8,13 @@ import {
   SpawnedCharacterInfo,
   ToggleCategory,
 } from '../types/sanctuary';
+import {
+  CHARACTER_SCALE_MAX,
+  CHARACTER_SCALE_MIN,
+  CHEST_SCALE_MAX,
+  CHEST_SCALE_MIN,
+  SANDBOX_MOTION_MODES,
+} from './sandboxFeatures';
 
 export type VrMenuTab = 'spawn' | 'toggles' | 'physics' | 'room';
 
@@ -43,6 +50,8 @@ export interface VrPanelCallbacks {
   onResetAllToggles: (instanceId: string) => void;
   onSetMode: (instanceId: string, mode: CharacterPhysicsMode) => void;
   onAdjustScale: (instanceId: string, delta: number) => void;
+  onSetScale: (instanceId: string, scale: number) => void;
+  onSetChestScale: (instanceId: string, scale: number) => void;
   onRotateCharacter: (
     instanceId: string,
     yawDelta: number,
@@ -52,6 +61,7 @@ export interface VrPanelCallbacks {
   onToggleThrust: (instanceId: string) => void;
   onAdjustThrustSpeed: (instanceId: string, delta: number) => void;
   onDropAboveFloor: (instanceId: string) => void;
+  onPlaceOnSurface: (instanceId: string) => void;
   onToggleGrabBehavior: () => void;
   onToggleGrabReach: () => void;
   onUnpinInstance: (instanceId: string) => void;
@@ -440,13 +450,13 @@ export function createVrLeftHandMenu(
       ctx.font = '600 18px "Plus Jakarta Sans", sans-serif';
       ctx.textAlign = 'left';
       ctx.fillText('In Scene:', 28, 166);
-      spawned.slice(0, 4).forEach((sp, i) => {
+      spawned.slice(0, 6).forEach((sp, i) => {
         drawBtn(
           `sel-${sp.instanceId}`,
-          130 + i * 218,
-          144,
-          206,
-          44,
+          130 + (i % 3) * 290,
+          140 + Math.floor(i / 3) * 36,
+          278,
+          32,
           `${sp.name} (${sp.mode})`,
           selected?.instanceId === sp.instanceId,
           '#0ea5e9',
@@ -456,12 +466,12 @@ export function createVrLeftHandMenu(
             togglesPage = 0;
             callbacks.onSelectInstance(sp.instanceId);
           },
-          17
+          14
         );
       });
     }
 
-    const contentTop = spawned.length > 0 ? 206 : 156;
+    const contentTop = spawned.length > 3 ? 222 : spawned.length > 0 ? 206 : 156;
 
     if (currentTab === 'spawn') {
 
@@ -924,29 +934,43 @@ export function createVrLeftHandMenu(
         ctx.textAlign = 'left';
         ctx.fillText('Pose & Physics State (Spawns in Sleep Ragdoll Mode)', 28, contentTop + 10);
 
+        SANDBOX_MOTION_MODES.forEach((m, i) => {
+          drawBtn(
+            `mode-${m.id}`,
+            28 + i * 245,
+            218,
+            233,
+            36,
+            m.label,
+            selected.mode === m.id,
+            '#f43f5e',
+            () => callbacks.onSetMode(selected.instanceId, m.id),
+            15
+          );
+        });
+
         const row1Modes: { id: CharacterPhysicsMode; label: string }[] = [
-          { id: 'sleep', label: 'Sleep (Ragdoll)' },
           { id: 'stand', label: 'Stand Up' },
           { id: 'sit', label: 'Sit Pose' },
           { id: 'kneel', label: 'Kneel' },
+          { id: 'all_fours', label: 'All Fours' },
         ];
         row1Modes.forEach((m, i) => {
           drawBtn(
             `mode-${m.id}`,
             28 + i * 245,
-            224,
+            258,
             233,
-            40,
+            34,
             m.label,
             selected.mode === m.id,
-            '#f43f5e',
+            '#fb7185',
             () => callbacks.onSetMode(selected.instanceId, m.id),
-            17
+            15
           );
         });
 
         const row2Modes: { id: CharacterPhysicsMode; label: string }[] = [
-          { id: 'all_fours', label: 'All Fours' },
           { id: 'recline', label: 'Recline' },
           { id: 'lie_back', label: 'Lie Back' },
         ];
@@ -954,14 +978,14 @@ export function createVrLeftHandMenu(
           drawBtn(
             `mode-${m.id}`,
             28 + i * 328,
-            270,
+            296,
             312,
-            40,
+            32,
             m.label,
             selected.mode === m.id,
-            '#f43f5e',
+            '#fb7185',
             () => callbacks.onSetMode(selected.instanceId, m.id),
-            17
+            15
           );
         });
 
@@ -994,7 +1018,7 @@ export function createVrLeftHandMenu(
           );
         });
 
-        const inSleepMode = selected.mode === 'sleep';
+        const inSleepMode = selected.mode === 'sleep' || selected.mode === 'motion_gravity';
         drawBtn(
           'thrust-toggle',
           28,
@@ -1036,56 +1060,48 @@ export function createVrLeftHandMenu(
           16
         );
 
-        drawBtn(
-          'scale-down',
+        const scaleNorm = (selected.scale - CHARACTER_SCALE_MIN) / (CHARACTER_SCALE_MAX - CHARACTER_SCALE_MIN);
+        drawSliderCard(
+          'character-scale-slider',
           482,
-          368,
-          104,
-          44,
-          'Scale -',
-          false,
-          '#475569',
-          () => callbacks.onAdjustScale(selected.instanceId, -0.15),
-          17
+          356,
+          250,
+          58,
+          `Scale ${selected.scale.toFixed(2)}x`,
+          Math.max(0.03, scaleNorm),
+          '#38bdf8',
+          () => callbacks.onSetScale(selected.instanceId, 1),
+          (val) => callbacks.onSetScale(
+            selected.instanceId,
+            CHARACTER_SCALE_MIN + val * (CHARACTER_SCALE_MAX - CHARACTER_SCALE_MIN)
+          )
         );
-        ctx.fillStyle = '#ffffff';
-        ctx.font = '700 18px "JetBrains Mono", monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText(`${selected.scale.toFixed(2)}x`, 624, 390);
-        drawBtn(
-          'scale-up',
-          664,
-          368,
-          104,
-          44,
-          'Scale +',
-          false,
-          '#475569',
-          () => callbacks.onAdjustScale(selected.instanceId, 0.15),
-          17
-        );
-        drawBtn(
-          'reset-pose-btn',
-          784,
-          368,
-          212,
-          44,
-          selected.mode === 'sleep' ? 'Reset Upright' : 'Reset Pose',
-          false,
-          '#6366f1',
-          () => callbacks.onResetPose(selected.instanceId),
-          17
+        const chestNorm = (selected.chestScale - CHEST_SCALE_MIN) / (CHEST_SCALE_MAX - CHEST_SCALE_MIN);
+        drawSliderCard(
+          'chest-scale-slider',
+          740,
+          356,
+          256,
+          58,
+          `Chest ${selected.chestScale.toFixed(2)}x`,
+          Math.max(0.03, chestNorm),
+          '#a78bfa',
+          () => callbacks.onSetChestScale(selected.instanceId, 1),
+          (val) => callbacks.onSetChestScale(
+            selected.instanceId,
+            CHEST_SCALE_MIN + val * (CHEST_SCALE_MAX - CHEST_SCALE_MIN)
+          )
         );
 
         drawBtn(
           'drop-btn',
           28,
           420,
-          314,
+          188,
           44,
           selected.pinnedCount > 0
-            ? `Unpin & Drop (${selected.pinnedCount})`
-            : 'Drop Inside Room Scale',
+            ? `Unpin (${selected.pinnedCount})`
+            : 'Drop',
           selected.pinnedCount > 0,
           '#0ea5e9',
           () => {
@@ -1095,35 +1111,59 @@ export function createVrLeftHandMenu(
               callbacks.onDropAboveFloor(selected.instanceId);
             }
           },
-          17
+          16
+        );
+        drawBtn(
+          'place-surface-btn',
+          224,
+          420,
+          188,
+          44,
+          'Place On Surface',
+          false,
+          '#14b8a6',
+          () => callbacks.onPlaceOnSurface(selected.instanceId),
+          15
+        );
+        drawBtn(
+          'reset-pose-btn',
+          420,
+          420,
+          188,
+          44,
+          inSleepMode ? 'Reset Upright' : 'Reset Pose',
+          false,
+          '#6366f1',
+          () => callbacks.onResetPose(selected.instanceId),
+          16
         );
         drawBtn(
           'look-at-player-btn',
-          354,
+          616,
           420,
-          314,
+          188,
           44,
-          inSleepMode
-            ? 'Head Follow: Off (Sleep)'
+          selected.mode === 'sleep'
+            ? 'Look: Off'
             : selected.lookAtPlayer
-              ? 'Head Follow: ON'
-              : 'Head Follow: OFF',
-          !inSleepMode && selected.lookAtPlayer,
-          inSleepMode ? '#334155' : '#10b981',
+              ? 'Look: ON'
+              : 'Look: OFF',
+          selected.mode !== 'sleep' && selected.lookAtPlayer,
+          selected.mode === 'sleep' ? '#334155' : '#10b981',
           () => callbacks.onToggleLookAtPlayer(selected.instanceId),
-          17
+          16
         );
         drawBtn(
           'cel-shade-phys-btn',
-          680,
+          812,
           420,
-          316,
+          184,
           44,
-          room.celShaded ? 'Texture: Cel-Shaded' : 'Texture: Original',
+          room.celShaded ? 'Cel-Shade' : 'Original Tex',
           room.celShaded,
           '#ec4899',
           callbacks.onToggleCelShaded,
-          17
+          16
         );
       }
 

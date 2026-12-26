@@ -29,6 +29,7 @@ import {
   RoomEnvironmentBundle,
 } from '../engine/roomBuilder';
 import { applyExclusiveToggleValue, normalizeExclusiveToggleGroups } from '../engine/vrcfuryImport';
+import { MAX_SPAWNED_CHARACTERS, spawnOffsetForIndex } from '../engine/sceneInteraction';
 import { createVrLeftHandMenu, VrLeftHandMenu } from '../engine/vrPanel';
 import { logDiagnostic } from '../engine/diagnostics';
 import {
@@ -372,9 +373,13 @@ export const SanctuaryViewport = forwardRef<
       const activeTheme =
         eng.xrMode === 'ar' ? 'passthrough' : propsRef.current.room.theme;
 
-      const desktopSlot = eng.instances.length % 3;
-      const desktopOffsetX = desktopSlot === 0 ? 0 : desktopSlot === 1 ? -0.55 : 0.55;
-      let desiredPos = spawnOptions?.desiredPos?.clone() ?? new THREE.Vector3(desktopOffsetX, 0.25, 0.45);
+      if (eng.instances.length >= MAX_SPAWNED_CHARACTERS) {
+        propsRef.current.onErrorNotice(`Scene already has ${MAX_SPAWNED_CHARACTERS} characters. Remove one before spawning another.`);
+        return;
+      }
+
+      const spawnOffset = spawnOffsetForIndex(eng.instances.length);
+      let desiredPos = spawnOptions?.desiredPos?.clone() ?? spawnOffset;
       if (!spawnOptions?.desiredPos && (eng.xrMode === 'vr' || eng.xrMode === 'ar')) {
         const xrCam = eng.renderer.xr.getCamera();
         eng.cameraRig.updateMatrixWorld(true);
@@ -392,6 +397,10 @@ export const SanctuaryViewport = forwardRef<
           _forwardVec,
           activeTheme
         );
+        if (eng.instances.length > 0) {
+          desiredPos.x += spawnOffset.x;
+          desiredPos.z += spawnOffset.z - 0.45;
+        }
       }
 
       let inst: PhysicsCharacterInstance;
@@ -745,7 +754,7 @@ export const SanctuaryViewport = forwardRef<
           return 'unsupported';
         }
 
-        const sessionInit: XRSessionInit = {
+        const sessionInit = {
           optionalFeatures: [
             'bounded-floor',
             'local-floor',
@@ -754,7 +763,25 @@ export const SanctuaryViewport = forwardRef<
             'hand-tracking',
             'hit-test',
           ],
+        } as XRSessionInit & {
+          depthSensing?: {
+            usagePreference: string[];
+            dataFormatPreference: string[];
+          };
         };
+
+        // Depth sensing is optional so devices/browsers without the Quest
+        // Depth API continue to enter MR using the existing plane/mesh path.
+        if (mode === 'ar') {
+          sessionInit.optionalFeatures = [
+            ...(sessionInit.optionalFeatures ?? []),
+            'depth-sensing',
+          ];
+          sessionInit.depthSensing = {
+            usagePreference: ['gpu-optimized', 'cpu-optimized'],
+            dataFormatPreference: ['luminance-alpha', 'float32'],
+          };
+        }
 
         let session: XRSession;
         try {
@@ -769,6 +796,15 @@ export const SanctuaryViewport = forwardRef<
 
         eng.xrSession = session;
         eng.xrMode = mode;
+        const enabledXrFeatures = (session as XRSession & { enabledFeatures?: Iterable<string> }).enabledFeatures;
+        logDiagnostic('info', 'xr', 'XR session feature negotiation completed', {
+          mode,
+          depthSensingRequested: mode === 'ar',
+          depthSensingEnabled: enabledXrFeatures
+            ? Array.from(enabledXrFeatures).includes('depth-sensing')
+            : null,
+          enabledFeatures: enabledXrFeatures ? Array.from(enabledXrFeatures) : [],
+        });
         eng.cameraRig.position.set(0, 0, 0);
         eng.cameraRig.rotation.set(0, 0, 0);
 
@@ -979,6 +1015,7 @@ export const SanctuaryViewport = forwardRef<
         name: inst.name,
         mode: inst.mode,
         scale: inst.scale,
+        chestScale: inst.chestScale,
         pinnedCount: inst.pinnedParts.size,
         lookAtPlayer: inst.lookAtPlayer,
         thrustEnabled: inst.thrustEnabled,
@@ -1313,6 +1350,22 @@ export const SanctuaryViewport = forwardRef<
         eng.physics.setCharacterScale(inst, inst.scale + delta);
         refreshVrMenu();
       },
+      onSetScale: (instanceId, scale) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const inst = eng.instances.find((i) => i.instanceId === instanceId);
+        if (!inst) return;
+        eng.physics.setCharacterScale(inst, scale);
+        refreshVrMenu();
+      },
+      onSetChestScale: (instanceId, scale) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const inst = eng.instances.find((i) => i.instanceId === instanceId);
+        if (!inst) return;
+        eng.physics.setCharacterChestScale(inst, scale);
+        refreshVrMenu();
+      },
       onRotateCharacter: (instanceId, yawDelta, pitchDelta, rollDelta) => {
         const eng = engineRef.current;
         if (!eng) return;
@@ -1374,6 +1427,15 @@ export const SanctuaryViewport = forwardRef<
         const inst = eng.instances.find((i) => i.instanceId === instanceId);
         if (!inst) return;
         eng.physics.resetPose(inst);
+        refreshVrMenu();
+      },
+      onPlaceOnSurface: (instanceId: string) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const inst = eng.instances.find((i) => i.instanceId === instanceId);
+        if (!inst) return;
+        const theme = eng.xrMode === 'ar' ? 'passthrough' : propsRef.current.room.theme;
+        eng.physics.placeCharacterOnSurface(inst, theme);
         refreshVrMenu();
       },
       onToggleLookAtPlayer: (instanceId: string) => {
