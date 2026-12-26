@@ -224,10 +224,11 @@ export function buildPairedBodyMasks(root: THREE.Group): void {
   const maskMeshes = [...bodyMeshes, ...precutBodyMeshes, ...garmentMeshes];
   refreshMaskSkeletons(maskMeshes);
 
-  const cellSize = 0.025;
-  const referenceDistance = 0.028;
-  const garmentDistance = 0.09;
-  const fallbackAssignDistance = 0.13;
+  const maskScale = pairedMaskWorldScale(root);
+  const cellSize = 0.025 * maskScale;
+  const referenceDistance = 0.028 * maskScale;
+  const garmentDistance = 0.09 * maskScale;
+  const fallbackAssignDistance = 0.13 * maskScale;
   type SurfaceSample = { point: THREE.Vector3; normal: THREE.Vector3 };
   type SurfaceBuckets = Map<string, SurfaceSample[]>;
   const cellKey = (x: number, y: number, z: number) => `${x},${y},${z}`;
@@ -244,7 +245,10 @@ export function buildPairedBodyMasks(root: THREE.Group): void {
     mesh: THREE.SkinnedMesh,
     vertexIndex: number,
     target: THREE.Vector3
-  ): THREE.Vector3 => mesh.getVertexPosition(vertexIndex, target).applyMatrix4(mesh.matrixWorld);
+  ): THREE.Vector3 => {
+    mesh.getVertexPosition(vertexIndex, target).applyMatrix4(mesh.matrixWorld);
+    return root.worldToLocal(target);
+  };
 
   const buildSurfaceBuckets = (mesh: THREE.SkinnedMesh): SurfaceBuckets => {
     const buckets: SurfaceBuckets = new Map();
@@ -363,8 +367,9 @@ export function buildPairedBodyMasks(root: THREE.Group): void {
     const points = [getSkinnedWorldVertex(mesh, a, new THREE.Vector3()),
       getSkinnedWorldVertex(mesh, b, new THREE.Vector3()),
       getSkinnedWorldVertex(mesh, c, new THREE.Vector3())];
+    const quant = Math.max(250, Math.round(1000 / maskScale));
     const keys = points.map((point) =>
-      `${Math.round(point.x * 1000)},${Math.round(point.y * 1000)},${Math.round(point.z * 1000)}`
+      `${Math.round(point.x * quant)},${Math.round(point.y * quant)},${Math.round(point.z * quant)}`
     ).sort();
     return keys.join('|');
   };
@@ -504,14 +509,28 @@ export function buildPairedBodyMasks(root: THREE.Group): void {
   });
 }
 
+function maskRootOwnsMesh(root: THREE.Object3D, mesh: THREE.Object3D): boolean {
+  let current: THREE.Object3D | null = mesh;
+  while (current) {
+    if (current === root) return true;
+    current = current.parent;
+  }
+  return false;
+}
+
 export function refreshPairedBodyMaskFromMeshes(meshesById: Map<string, THREE.Object3D[]>): void {
   const objects = new Set<THREE.Object3D>();
   meshesById.forEach((items) => items.forEach((item) => objects.add(item)));
+  const roots = new Set<THREE.Group>();
   for (const obj of objects) {
     const root = obj.userData.__sanctuaryPairedMaskRoot as THREE.Group | undefined;
-    if (root) {
-      applyPairedBodyMaskForRoot(root);
-      return;
-    }
+    if (root && maskRootOwnsMesh(root, obj)) roots.add(root);
   }
+  roots.forEach((root) => applyPairedBodyMaskForRoot(root));
+}
+
+export function pairedMaskWorldScale(root: THREE.Object3D): number {
+  const scale = new THREE.Vector3();
+  root.getWorldScale(scale);
+  return Math.max(0.05, (Math.abs(scale.x) + Math.abs(scale.y) + Math.abs(scale.z)) / 3);
 }

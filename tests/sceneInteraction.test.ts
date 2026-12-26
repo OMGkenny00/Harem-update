@@ -23,4 +23,12 @@ const hit = pickSurfaceUnderPoint(new THREE.Vector3(0, 0.2, 0), [floor]);
 assert.ok(hit, 'downward probe must find the floor');
 assert.ok(Math.abs(hit!.point.y) < 0.05, 'floor hit should land near y=0');
 
+const table = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.06, 0.7), new THREE.MeshBasicMaterial());
+table.position.y = 0.73;
+table.userData.__sanctuaryRaycastSource = 'global-mesh';
+table.updateMatrixWorld(true);
+const meshHit = pickSurfaceUnderPoint(new THREE.Vector3(0, 0.2, 0), [floor], 3.5, [table]);
+assert.ok(meshHit, 'global mesh probe must find the table');
+assert.ok(meshHit!.point.y > 0.7, 'mesh grounding must report furniture height');
+
 console.log('sceneInteraction tests passed');

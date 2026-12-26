@@ -8,13 +8,23 @@ import {
   SpawnedCharacterInfo,
   ToggleCategory,
 } from '../types/sanctuary';
+import { SANDBOX_MOTION_MODES } from './sandboxFeatures';
 import {
-  CHARACTER_SCALE_MAX,
-  CHARACTER_SCALE_MIN,
-  CHEST_SCALE_MAX,
-  CHEST_SCALE_MIN,
-  SANDBOX_MOTION_MODES,
-} from './sandboxFeatures';
+  CHARACTER_SCALE_STEP,
+  CHEST_SCALE_STEP,
+  DEFAULT_VR_PANEL_RUNTIME,
+  canSpawnAnotherCharacter,
+  characterScaleFromSlider,
+  chestScaleFromSlider,
+  cycleSelectedInstanceId,
+  depthOcclusionToggleLabel,
+  depthOcclusionToggleVisible,
+  sliderFromCharacterScale,
+  sliderFromChestScale,
+  spawnCapacityLabel,
+  type VrPanelRuntimeState,
+} from './vrPanelState';
+import { MAX_SPAWNED_CHARACTERS } from './sceneInteraction';
 
 export type VrMenuTab = 'spawn' | 'toggles' | 'physics' | 'room';
 
@@ -69,6 +79,7 @@ export interface VrPanelCallbacks {
   onToggleLookAtPlayer: (instanceId: string) => void;
   onToggleCelShaded: () => void;
   onSetRoomTheme: (theme: RoomTheme) => void;
+  onToggleDepthOcclusion: () => void;
   onExitVr: () => void;
 }
 
@@ -80,7 +91,8 @@ export interface VrLeftHandMenu {
     spawned: SpawnedCharacterInfo[],
     selectedInstanceId: string | null,
     room: RoomState,
-    statusText?: string | null
+    statusText?: string | null,
+    runtime?: VrPanelRuntimeState
   ) => void;
   handleUvClick: (uv: THREE.Vector2) => boolean;
   handleUvDrag: (uv: THREE.Vector2) => boolean;
@@ -360,6 +372,7 @@ export function createVrLeftHandMenu(
     selectedInstanceId: string | null;
     room: RoomState;
     statusText?: string | null;
+    runtime?: VrPanelRuntimeState;
   } | null = null;
 
   const redrawSelf = () => {
@@ -369,7 +382,8 @@ export function createVrLeftHandMenu(
         lastArgs.spawned,
         lastArgs.selectedInstanceId,
         lastArgs.room,
-        lastArgs.statusText
+        lastArgs.statusText,
+        lastArgs.runtime
       );
     }
   };
@@ -379,9 +393,10 @@ export function createVrLeftHandMenu(
     spawned: SpawnedCharacterInfo[],
     selectedInstanceId: string | null,
     room: RoomState,
-    statusText?: string | null
+    statusText?: string | null,
+    runtime: VrPanelRuntimeState = DEFAULT_VR_PANEL_RUNTIME
   ) => {
-    lastArgs = { library, spawned, selectedInstanceId, room, statusText };
+    lastArgs = { library, spawned, selectedInstanceId, room, statusText, runtime };
     hitRegions.length = 0;
 
     const selected =
@@ -445,18 +460,19 @@ export function createVrLeftHandMenu(
       );
     });
 
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '600 16px "Plus Jakarta Sans", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(spawnCapacityLabel(spawned.length, runtime.maxSpawned || MAX_SPAWNED_CHARACTERS), 28, 154);
+
     if (spawned.length > 0) {
-      ctx.fillStyle = '#94a3b8';
-      ctx.font = '600 18px "Plus Jakarta Sans", sans-serif';
-      ctx.textAlign = 'left';
-      ctx.fillText('In Scene:', 28, 166);
       spawned.slice(0, 6).forEach((sp, i) => {
         drawBtn(
           `sel-${sp.instanceId}`,
-          130 + (i % 3) * 290,
-          140 + Math.floor(i / 3) * 36,
-          278,
-          32,
+          168 + (i % 3) * 276,
+          140 + Math.floor(i / 3) * 42,
+          266,
+          38,
           `${sp.name} (${sp.mode})`,
           selected?.instanceId === sp.instanceId,
           '#0ea5e9',
@@ -466,12 +482,12 @@ export function createVrLeftHandMenu(
             togglesPage = 0;
             callbacks.onSelectInstance(sp.instanceId);
           },
-          14
+          15
         );
       });
     }
 
-    const contentTop = spawned.length > 3 ? 222 : spawned.length > 0 ? 206 : 156;
+    const contentTop = spawned.length > 3 ? 232 : spawned.length > 0 ? 214 : 168;
 
     if (currentTab === 'spawn') {
 
@@ -479,16 +495,46 @@ export function createVrLeftHandMenu(
 
       if (selected) {
         drawBtn(
-          'despawn-btn',
-          408,
+          'cycle-prev-character',
+          28,
           contentTop,
-          280,
-          58,
+          150,
+          52,
+          'Prev Char',
+          false,
+          '#334155',
+          () => {
+            const nextId = cycleSelectedInstanceId(spawned, selected.instanceId, -1);
+            if (nextId) callbacks.onSelectInstance(nextId);
+          },
+          18
+        );
+        drawBtn(
+          'despawn-btn',
+          190,
+          contentTop,
+          644,
+          52,
           `Remove ${selected.name}`,
           false,
           '#be123c',
           () => callbacks.onRemoveInstance(selected.instanceId),
           20
+        );
+        drawBtn(
+          'cycle-next-character',
+          846,
+          contentTop,
+          150,
+          52,
+          'Next Char',
+          false,
+          '#334155',
+          () => {
+            const nextId = cycleSelectedInstanceId(spawned, selected.instanceId, 1);
+            if (nextId) callbacks.onSelectInstance(nextId);
+          },
+          18
         );
       }
 
@@ -528,8 +574,8 @@ export function createVrLeftHandMenu(
         });
       }
 
-      const libraryLabelOffset = canSwitchPackageAsset ? 166 : 88;
-      const libraryRowOffset = canSwitchPackageAsset ? 192 : 114;
+      const libraryLabelOffset = canSwitchPackageAsset ? 176 : 78;
+      const libraryRowOffset = canSwitchPackageAsset ? 202 : 104;
       ctx.fillStyle = '#cbd5e1';
       ctx.font = '600 20px "Plus Jakarta Sans", sans-serif';
       ctx.textAlign = 'left';
@@ -555,16 +601,19 @@ export function createVrLeftHandMenu(
         const badge = mdl.sourcePackage
           ? `${mdl.format.toUpperCase()}${mergeInfo}`
           : mdl.format.toUpperCase();
+        const spawnOpen = canSpawnAnotherCharacter(spawned.length, runtime.maxSpawned || MAX_SPAWNED_CHARACTERS);
         drawBtn(
           `spawn-${mdl.id}`,
           28,
           y,
           968,
           60,
-          `Spawn: ${mdl.name}  [${badge}]`,
+          spawnOpen ? `Spawn: ${mdl.name}  [${badge}]` : `Scene full (${runtime.maxSpawned || MAX_SPAWNED_CHARACTERS}) · ${mdl.name}`,
           false,
-          '#10b981',
-          () => callbacks.onSpawnModel(mdl.id),
+          spawnOpen ? '#10b981' : '#475569',
+          () => {
+            if (spawnOpen) callbacks.onSpawnModel(mdl.id);
+          },
           21
         );
       });
@@ -932,20 +981,20 @@ export function createVrLeftHandMenu(
         ctx.fillStyle = '#cbd5e1';
         ctx.font = '600 18px "Plus Jakarta Sans", sans-serif';
         ctx.textAlign = 'left';
-        ctx.fillText('Pose & Physics State (Spawns in Sleep Ragdoll Mode)', 28, contentTop + 10);
+        ctx.fillText('Motion Mode', 28, contentTop + 8);
 
         SANDBOX_MOTION_MODES.forEach((m, i) => {
           drawBtn(
             `mode-${m.id}`,
             28 + i * 245,
-            218,
+            contentTop + 18,
             233,
-            36,
+            46,
             m.label,
             selected.mode === m.id,
             '#f43f5e',
             () => callbacks.onSetMode(selected.instanceId, m.id),
-            15
+            16
           );
         });
 
@@ -959,9 +1008,9 @@ export function createVrLeftHandMenu(
           drawBtn(
             `mode-${m.id}`,
             28 + i * 245,
-            258,
+            contentTop + 70,
             233,
-            34,
+            36,
             m.label,
             selected.mode === m.id,
             '#fb7185',
@@ -978,9 +1027,9 @@ export function createVrLeftHandMenu(
           drawBtn(
             `mode-${m.id}`,
             28 + i * 328,
-            296,
+            contentTop + 110,
             312,
-            32,
+            34,
             m.label,
             selected.mode === m.id,
             '#fb7185',
@@ -1007,9 +1056,9 @@ export function createVrLeftHandMenu(
           drawBtn(
             rb.id,
             28 + i * 163,
-            318,
+            contentTop + 150,
             153,
-            42,
+            40,
             rb.label,
             false,
             '#334155',
@@ -1018,86 +1067,87 @@ export function createVrLeftHandMenu(
           );
         });
 
-        const inSleepMode = selected.mode === 'sleep' || selected.mode === 'motion_gravity';
+        const inSleepMode = selected.mode === 'sleep' || selected.mode === 'awake';
+        const scaleRowY = Math.min(contentTop + 196, 430);
         drawBtn(
-          'thrust-toggle',
+          'character-scale-down',
           28,
-          368,
-          196,
-          44,
-          inSleepMode ? 'Thrust: Off (Sleep)' : selected.thrustEnabled ? 'Thrust: ON' : 'Thrust: OFF',
-          !inSleepMode && selected.thrustEnabled,
-          inSleepMode ? '#334155' : '#f43f5e',
-          () => callbacks.onToggleThrust(selected.instanceId),
-          16
-        );
-        drawBtn(
-          'thrust-spd-down',
-          232,
-          368,
-          78,
-          44,
-          'Spd -',
+          scaleRowY,
+          70,
+          52,
+          '−',
           false,
-          '#475569',
-          () => callbacks.onAdjustThrustSpeed(selected.instanceId, -0.25),
-          16
+          '#334155',
+          () => callbacks.onAdjustScale(selected.instanceId, -CHARACTER_SCALE_STEP),
+          24
         );
-        ctx.fillStyle = '#ffffff';
-        ctx.font = '700 18px "JetBrains Mono", monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText(`${selected.thrustSpeed.toFixed(2)}x`, 348, 390);
-        drawBtn(
-          'thrust-spd-up',
-          388,
-          368,
-          78,
-          44,
-          'Spd +',
-          false,
-          '#475569',
-          () => callbacks.onAdjustThrustSpeed(selected.instanceId, 0.25),
-          16
-        );
-
-        const scaleNorm = (selected.scale - CHARACTER_SCALE_MIN) / (CHARACTER_SCALE_MAX - CHARACTER_SCALE_MIN);
         drawSliderCard(
           'character-scale-slider',
-          482,
-          356,
-          250,
-          58,
+          104,
+          scaleRowY,
+          360,
+          52,
           `Scale ${selected.scale.toFixed(2)}x`,
-          Math.max(0.03, scaleNorm),
+          Math.max(0.03, sliderFromCharacterScale(selected.scale)),
           '#38bdf8',
           () => callbacks.onSetScale(selected.instanceId, 1),
-          (val) => callbacks.onSetScale(
-            selected.instanceId,
-            CHARACTER_SCALE_MIN + val * (CHARACTER_SCALE_MAX - CHARACTER_SCALE_MIN)
-          )
+          (val) => callbacks.onSetScale(selected.instanceId, characterScaleFromSlider(val))
         );
-        const chestNorm = (selected.chestScale - CHEST_SCALE_MIN) / (CHEST_SCALE_MAX - CHEST_SCALE_MIN);
+        drawBtn(
+          'character-scale-up',
+          470,
+          scaleRowY,
+          70,
+          52,
+          '+',
+          false,
+          '#334155',
+          () => callbacks.onAdjustScale(selected.instanceId, CHARACTER_SCALE_STEP),
+          24
+        );
+        drawBtn(
+          'chest-scale-down',
+          548,
+          scaleRowY,
+          70,
+          52,
+          '−',
+          false,
+          '#334155',
+          () => callbacks.onSetChestScale(selected.instanceId, selected.chestScale - CHEST_SCALE_STEP),
+          24
+        );
         drawSliderCard(
           'chest-scale-slider',
-          740,
-          356,
-          256,
-          58,
+          624,
+          scaleRowY,
+          296,
+          52,
           `Chest ${selected.chestScale.toFixed(2)}x`,
-          Math.max(0.03, chestNorm),
+          Math.max(0.03, sliderFromChestScale(selected.chestScale)),
           '#a78bfa',
           () => callbacks.onSetChestScale(selected.instanceId, 1),
-          (val) => callbacks.onSetChestScale(
-            selected.instanceId,
-            CHEST_SCALE_MIN + val * (CHEST_SCALE_MAX - CHEST_SCALE_MIN)
-          )
+          (val) => callbacks.onSetChestScale(selected.instanceId, chestScaleFromSlider(val))
+        );
+        drawBtn(
+          'chest-scale-up',
+          926,
+          scaleRowY,
+          70,
+          52,
+          '+',
+          false,
+          '#334155',
+          () => callbacks.onSetChestScale(selected.instanceId, selected.chestScale + CHEST_SCALE_STEP),
+          24
         );
 
+        const actionRowY = scaleRowY + 58;
         drawBtn(
           'drop-btn',
           28,
-          420,
-          188,
+          actionRowY,
+          150,
           44,
           selected.pinnedCount > 0
             ? `Unpin (${selected.pinnedCount})`
@@ -1115,21 +1165,21 @@ export function createVrLeftHandMenu(
         );
         drawBtn(
           'place-surface-btn',
-          224,
-          420,
-          188,
+          186,
+          actionRowY,
+          196,
           44,
           'Place On Surface',
           false,
           '#14b8a6',
           () => callbacks.onPlaceOnSurface(selected.instanceId),
-          15
+          16
         );
         drawBtn(
           'reset-pose-btn',
-          420,
-          420,
-          188,
+          390,
+          actionRowY,
+          150,
           44,
           inSleepMode ? 'Reset Upright' : 'Reset Pose',
           false,
@@ -1139,9 +1189,9 @@ export function createVrLeftHandMenu(
         );
         drawBtn(
           'look-at-player-btn',
-          616,
-          420,
-          188,
+          548,
+          actionRowY,
+          150,
           44,
           selected.mode === 'sleep'
             ? 'Look: Off'
@@ -1154,46 +1204,58 @@ export function createVrLeftHandMenu(
           16
         );
         drawBtn(
-          'cel-shade-phys-btn',
-          812,
-          420,
-          184,
+          'remove-selected-character',
+          706,
+          actionRowY,
+          140,
           44,
-          room.celShaded ? 'Cel-Shade' : 'Original Tex',
-          room.celShaded,
-          '#ec4899',
-          callbacks.onToggleCelShaded,
+          'Remove',
+          false,
+          '#be123c',
+          () => callbacks.onRemoveInstance(selected.instanceId),
           16
+        );
+        drawBtn(
+          'thrust-toggle',
+          854,
+          actionRowY,
+          142,
+          44,
+          inSleepMode ? 'Pulse: Off' : selected.thrustEnabled ? 'Pulse: ON' : 'Pulse: OFF',
+          !inSleepMode && selected.thrustEnabled,
+          inSleepMode ? '#334155' : '#f43f5e',
+          () => callbacks.onToggleThrust(selected.instanceId),
+          15
         );
       }
 
       drawBtn(
         'grab-behavior-toggle',
         28,
-        476,
+        536,
         968,
-        46,
+        42,
         room.grabBehavior === 'pin'
           ? 'Grab Mode: Stay Where Left (Pin)'
           : 'Grab Mode: Body Has Physics',
         room.grabBehavior === 'pin',
         '#8b5cf6',
         callbacks.onToggleGrabBehavior,
-        19
+        18
       );
       drawBtn(
         'grab-reach-toggle',
         28,
-        530,
+        586,
         968,
-        46,
+        40,
         room.grabReach === 'close'
           ? 'Grab Reach: Close Touch Only'
           : 'Grab Reach: Far (Ray) + Close',
         room.grabReach === 'close',
         '#0ea5e9',
         callbacks.onToggleGrabReach,
-        19
+        18
       );
     } else if (currentTab === 'room') {
       ctx.fillStyle = '#cbd5e1';
@@ -1231,15 +1293,35 @@ export function createVrLeftHandMenu(
       drawBtn(
         'cel-shade-room-btn',
         28,
-        contentTop + 236,
+        contentTop + 228,
         964,
-        68,
+        56,
         room.celShaded ? 'Texture: Cel-Shaded (Anime)' : 'Texture: Original Shading',
         room.celShaded,
         '#ec4899',
         callbacks.onToggleCelShaded,
-        21
+        20
       );
+
+      if (depthOcclusionToggleVisible(runtime)) {
+        drawBtn(
+          'depth-occlusion-toggle',
+          28,
+          contentTop + 292,
+          964,
+          56,
+          depthOcclusionToggleLabel(runtime),
+          runtime.depthOcclusionEnabled,
+          '#14b8a6',
+          callbacks.onToggleDepthOcclusion,
+          20
+        );
+      } else {
+        ctx.fillStyle = '#cbd5e1';
+        ctx.font = '600 18px "Plus Jakarta Sans", sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText('Depth occlusion is available in Quest mixed reality when depth sensing is active.', 28, contentTop + 318);
+      }
     }
 
     ctx.fillStyle = '#94a3b8';

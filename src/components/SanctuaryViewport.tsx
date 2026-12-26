@@ -30,6 +30,13 @@ import {
 } from '../engine/roomBuilder';
 import { applyExclusiveToggleValue, normalizeExclusiveToggleGroups } from '../engine/vrcfuryImport';
 import { MAX_SPAWNED_CHARACTERS, spawnOffsetForIndex } from '../engine/sceneInteraction';
+import {
+  applyDepthOcclusionPreference,
+  isXrPermissionError,
+  requestXrSessionWithDepthFallback,
+  sessionHasDepthSensing,
+} from '../engine/xrDepthOcclusion';
+import { DEFAULT_VR_PANEL_RUNTIME, type VrPanelRuntimeState } from '../engine/vrPanelState';
 import { createVrLeftHandMenu, VrLeftHandMenu } from '../engine/vrPanel';
 import { logDiagnostic } from '../engine/diagnostics';
 import {
@@ -306,6 +313,8 @@ export const SanctuaryViewport = forwardRef<
     cleanupSessionState: () => void;
     spawningStatus: string | null;
     refreshVrMenu: () => void;
+    depthSensingSupported: boolean;
+    depthOcclusionEnabled: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -754,41 +763,18 @@ export const SanctuaryViewport = forwardRef<
           return 'unsupported';
         }
 
-        const sessionInit = {
-          optionalFeatures: [
-            'bounded-floor',
-            'local-floor',
-            'plane-detection',
-            'mesh-detection',
-            'hand-tracking',
-            'hit-test',
-          ],
-        } as XRSessionInit & {
-          depthSensing?: {
-            usagePreference: string[];
-            dataFormatPreference: string[];
-          };
-        };
-
-        // Depth sensing is optional so devices/browsers without the Quest
-        // Depth API continue to enter MR using the existing plane/mesh path.
-        if (mode === 'ar') {
-          sessionInit.optionalFeatures = [
-            ...(sessionInit.optionalFeatures ?? []),
-            'depth-sensing',
-          ];
-          sessionInit.depthSensing = {
-            usagePreference: ['gpu-optimized', 'cpu-optimized'],
-            dataFormatPreference: ['luminance-alpha', 'float32'],
-          };
-        }
-
         let session: XRSession;
+        let depthSensingRequested = false;
         try {
-          session = await navigator.xr.requestSession(sessionType, sessionInit);
+          const requested = await requestXrSessionWithDepthFallback(
+            (sessionMode, init) => navigator.xr!.requestSession(sessionMode, init),
+            sessionType,
+            mode === 'ar'
+          );
+          session = requested.session;
+          depthSensingRequested = requested.depthSensingRequested;
         } catch (err) {
-          const errName = (err as { name?: string } | null)?.name ?? '';
-          if (errName === 'NotAllowedError' || errName === 'SecurityError') {
+          if (isXrPermissionError(err)) {
             return 'needs_gesture';
           }
           throw err;
@@ -796,10 +782,12 @@ export const SanctuaryViewport = forwardRef<
 
         eng.xrSession = session;
         eng.xrMode = mode;
+        eng.depthSensingSupported = sessionHasDepthSensing(session);
+        eng.depthOcclusionEnabled = eng.depthSensingSupported;
         const enabledXrFeatures = (session as XRSession & { enabledFeatures?: Iterable<string> }).enabledFeatures;
         logDiagnostic('info', 'xr', 'XR session feature negotiation completed', {
           mode,
-          depthSensingRequested: mode === 'ar',
+          depthSensingRequested,
           depthSensingEnabled: enabledXrFeatures
             ? Array.from(enabledXrFeatures).includes('depth-sensing')
             : null,
@@ -861,6 +849,8 @@ export const SanctuaryViewport = forwardRef<
           eng.xrSession = null;
           eng.boundedRefSpace = null;
           eng.xrMode = 'none';
+          eng.depthSensingSupported = false;
+          eng.depthOcclusionEnabled = false;
           eng.cameraRig.position.set(0, 0, 0);
           eng.cameraRig.rotation.set(0, 0, 0);
           eng.vrMenu.group.visible = false;
@@ -1033,12 +1023,19 @@ export const SanctuaryViewport = forwardRef<
           ? { ...entry, unityPackageSelection: { mode: 'single' as const, assetName: selectedAsset } }
           : { ...entry, unityPackageSelection: { mode: 'combined' as const } };
       });
+      const runtime: VrPanelRuntimeState = {
+        ...DEFAULT_VR_PANEL_RUNTIME,
+        spawnedCount: instances.length,
+        depthSensingSupported: eng.depthSensingSupported,
+        depthOcclusionEnabled: eng.depthOcclusionEnabled,
+      };
       eng.vrMenu.redraw(
         menuLibrary,
         getSpawnedSummaries(),
         eng.selectedInstanceId,
         propsRef.current.room,
-        eng.spawningStatus
+        eng.spawningStatus,
+        runtime
       );
     };
 
@@ -1455,6 +1452,16 @@ export const SanctuaryViewport = forwardRef<
       onSetRoomTheme: (theme: RoomTheme) => {
         propsRef.current.onRoomChange((prev) => ({ ...prev, theme }));
       },
+      onToggleDepthOcclusion: () => {
+        const eng = engineRef.current;
+        if (!eng || !eng.depthSensingSupported) return;
+        eng.depthOcclusionEnabled = !eng.depthOcclusionEnabled;
+        applyDepthOcclusionPreference(
+          eng.renderer.xr.getDepthSensingMesh(),
+          eng.depthOcclusionEnabled
+        );
+        refreshVrMenu();
+      },
       onExitVr: () => {
         const eng = engineRef.current;
         if (eng?.xrSession) {
@@ -1767,6 +1774,8 @@ export const SanctuaryViewport = forwardRef<
       cleanupSessionState,
       spawningStatus: null,
       refreshVrMenu,
+      depthSensingSupported: false,
+      depthOcclusionEnabled: false,
     };
 
     if (navigator.xr) {
@@ -2361,7 +2370,19 @@ export const SanctuaryViewport = forwardRef<
           camera.getWorldPosition(_camWorldPos);
         }
         physics.step(delta, elapsed, instances, _camWorldPos, handProbes);
+        if (eng.xrMode === 'ar') {
+          applyDepthOcclusionPreference(
+            renderer.xr.getDepthSensingMesh(),
+            eng.depthOcclusionEnabled
+          );
+        }
         renderer.render(scene, camera);
+        if (eng.xrMode === 'ar') {
+          applyDepthOcclusionPreference(
+            renderer.xr.getDepthSensingMesh(),
+            eng.depthOcclusionEnabled
+          );
+        }
       } catch (err) {
         console.error('Frame render/simulation error:', err);
       }

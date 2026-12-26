@@ -6357,10 +6357,19 @@ export async function acquireAvatarAssetForSpawn(
     }
   }
 
-  // Spawning a 2nd simultaneous copy while primary pooled instance is active
+  // Spawning a 2nd simultaneous copy while primary pooled instance is active.
+  // Load a fresh scene graph so clothing masks, toggles, and skeletons stay
+  // independent from the live pooled character.
   const rec = await getStoredModel(modelId);
   if (!rec) throw new Error('Model not found');
   const fresh = await loadAvatarFromRecord(rec, onProgress);
+  applySavedTogglePreset(
+    modelId,
+    fresh.toggles,
+    fresh.meshesById,
+    fresh.blendshapesById,
+    fresh.vrm
+  );
   return { asset: fresh, isFromPool: false };
 }
 
