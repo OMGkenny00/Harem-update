@@ -3529,7 +3529,7 @@ function maskPairedBodyTrianglesUnderClothing(root: THREE.Group): void {
         filteredIndices.push(a, b, c);
       }
       if (filteredIndices.length > start) {
-        filteredGroups.push({ start, count: filteredIndices.length - start, materialIndex: group.materialIndex });
+        filteredGroups.push({ start, count: filteredIndices.length - start, materialIndex: group.materialIndex ?? 0 });
       }
     }
     if (hiddenForBody === 0 || filteredIndices.length === 0) continue;
