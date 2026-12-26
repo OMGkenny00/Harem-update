@@ -78,8 +78,8 @@ export interface VrPanelCallbacks {
   onResetPose: (instanceId: string) => void;
   onToggleLookAtPlayer: (instanceId: string) => void;
   onToggleCelShaded: () => void;
-  onSetRoomTheme: (theme: RoomTheme) => void;
   onToggleDepthOcclusion: () => void;
+  onSetRoomTheme: (theme: RoomTheme) => void;
   onExitVr: () => void;
 }
 

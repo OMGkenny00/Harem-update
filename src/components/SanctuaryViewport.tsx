@@ -783,7 +783,8 @@ export const SanctuaryViewport = forwardRef<
         eng.xrSession = session;
         eng.xrMode = mode;
         eng.depthSensingSupported = sessionHasDepthSensing(session);
-        eng.depthOcclusionEnabled = eng.depthSensingSupported;
+        eng.depthOcclusionEnabled =
+          eng.depthSensingSupported && propsRef.current.room.depthOcclusion !== false;
         const enabledXrFeatures = (session as XRSession & { enabledFeatures?: Iterable<string> }).enabledFeatures;
         logDiagnostic('info', 'xr', 'XR session feature negotiation completed', {
           mode,
@@ -1455,7 +1456,12 @@ export const SanctuaryViewport = forwardRef<
       onToggleDepthOcclusion: () => {
         const eng = engineRef.current;
         if (!eng || !eng.depthSensingSupported) return;
-        eng.depthOcclusionEnabled = !eng.depthOcclusionEnabled;
+        const next = !(propsRef.current.room.depthOcclusion !== false);
+        propsRef.current.onRoomChange((prev) => ({
+          ...prev,
+          depthOcclusion: next,
+        }));
+        eng.depthOcclusionEnabled = next;
         applyDepthOcclusionPreference(
           eng.renderer.xr.getDepthSensingMesh(),
           eng.depthOcclusionEnabled
