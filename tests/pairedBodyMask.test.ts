@@ -60,13 +60,15 @@ function setup() {
   const afterBuild = triangleCount(body);
   assert.ok(afterBuild <= before, 'build must not increase triangle count');
 
-  // Inject independent overlapping masks if proximity produced none, so filtering is exercised
-  const state = body.userData.__sanctuaryPairedBodyMask as { masksByGarment: Map<THREE.Object3D, Set<number>> };
-  if (state && state.masksByGarment.size === 0) {
-    state.masksByGarment.set(top, new Set([1]));
-    state.masksByGarment.set(bottoms, new Set([2]));
-    state.masksByGarment.set(shoes, new Set([0, 3]));
-  }
+  // The test must prove that the real VRoid body renderer was discovered and
+  // that the surface sampler produced garment masks. Never inject fake masks:
+  // doing so would let a broken body-discovery path pass.
+  const state = body.userData.__sanctuaryPairedBodyMask as
+    { masksByGarment: Map<THREE.Object3D, Set<number>> } | undefined;
+  assert.ok(state, 'Body_(merged) must be discovered and receive paired mask state');
+  assert.ok(state.masksByGarment.size > 0, 'surface sampling must produce at least one garment mask');
+  assert.ok(state.masksByGarment.has(top), 'top garment must receive its own mask');
+  assert.ok(state.masksByGarment.has(bottoms), 'bottoms garment must receive its own mask');
 
   const counts = new Set<number>();
   for (let i = 0; i < 20; i++) {
