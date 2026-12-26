@@ -3491,14 +3491,12 @@ function maskPairedBodyTrianglesUnderClothing(root: THREE.Group): void {
   const tmpA = new THREE.Vector3(), tmpB = new THREE.Vector3(), tmpC = new THREE.Vector3();
   const centroid = new THREE.Vector3(), normal = new THREE.Vector3();
   const edgeA = new THREE.Vector3(), edgeB = new THREE.Vector3();
-  const normalMatrix = new THREE.Matrix3();
   let garmentTriangleSamples = 0;
   for (const garment of garmentMeshes) {
     const geometry = garment.geometry;
     const position = geometry.getAttribute('position');
     const index = geometry.index;
     if (!position || !index) continue;
-    normalMatrix.getNormalMatrix(garment.matrixWorld);
     for (let i=0;i+2<index.count;i+=3) {
       tmpA.fromBufferAttribute(position,index.getX(i)).applyMatrix4(garment.matrixWorld);
       tmpB.fromBufferAttribute(position,index.getX(i+1)).applyMatrix4(garment.matrixWorld);
@@ -3520,7 +3518,6 @@ function maskPairedBodyTrianglesUnderClothing(root: THREE.Group): void {
     const position=geometry.getAttribute('position');
     const index=geometry.index;
     if (!position||!index) continue;
-    normalMatrix.getNormalMatrix(body.matrixWorld);
     const originalGroups=geometry.groups.length
       ? geometry.groups.map(g=>({start:g.start,count:g.count,materialIndex:g.materialIndex??0}))
       : [{start:0,count:index.count,materialIndex:0}];
