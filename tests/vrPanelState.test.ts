@@ -13,6 +13,8 @@ import {
   depthOcclusionToggleLabel,
   depthOcclusionToggleVisible,
   listVrSandboxControlIds,
+  roomScanButtonVisible,
+  roomScanStatusLabel,
   sandboxMotionModeIds,
   selectedCharacterScaleIndependent,
   sliderFromCharacterScale,
@@ -49,6 +51,9 @@ const runtimeOff = {
   maxSpawned: 6,
   depthSensingSupported: false,
   depthOcclusionEnabled: false,
+  roomScanAvailable: false,
+  roomCaptureAvailable: false,
+  anchorsSupported: false,
 };
 const runtimeOn = {
   ...runtimeOff,
@@ -89,6 +94,12 @@ for (const id of [
   assert.ok(controls.includes(id), `VR panel must expose ${id}`);
 }
 assert.equal(listVrSandboxControlIds(selected, runtimeOff).includes('depth-occlusion-toggle'), false);
+assert.equal(roomScanButtonVisible(runtimeOff), false);
+assert.equal(
+  roomScanButtonVisible({ ...runtimeOff, roomCaptureAvailable: true, roomScanAvailable: false }),
+  true
+);
+assert.ok(roomScanStatusLabel({ ...runtimeOn, roomScanAvailable: true, anchorsSupported: true }).includes('anchors'));
 
 const scaled = selectedCharacterScaleIndependent(
   [

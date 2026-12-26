@@ -13,6 +13,8 @@ const withDepth = buildXrSessionInit(true);
 assert.ok(withDepth.optionalFeatures?.includes(XR_DEPTH_SENSING_FEATURE));
 assert.deepEqual(withDepth.depthSensing?.usagePreference, ['gpu-optimized', 'cpu-optimized']);
 assert.ok(withDepth.optionalFeatures?.includes('mesh-detection'));
+assert.ok(withDepth.optionalFeatures?.includes('anchors'));
+assert.ok(withDepth.optionalFeatures?.includes('light-estimation'));
 
 const withoutDepth = buildXrSessionInit(false);
 assert.equal(withoutDepth.optionalFeatures?.includes(XR_DEPTH_SENSING_FEATURE), false);

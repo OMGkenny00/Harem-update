@@ -25,10 +25,13 @@ const BASE_OPTIONAL_FEATURES = [
   'hit-test',
 ] as const;
 
+export const XR_ANCHORS_FEATURE = 'anchors';
+export const XR_LIGHT_ESTIMATION_FEATURE = 'light-estimation';
+
 export function buildXrSessionInit(enableDepthSensing = true): XrSessionInitWithDepth {
   const optionalFeatures: string[] = [...BASE_OPTIONAL_FEATURES];
   if (enableDepthSensing) {
-    optionalFeatures.push(XR_DEPTH_SENSING_FEATURE);
+    optionalFeatures.push(XR_DEPTH_SENSING_FEATURE, XR_ANCHORS_FEATURE, XR_LIGHT_ESTIMATION_FEATURE);
     return {
       optionalFeatures,
       depthSensing: { ...QUEST_DEPTH_SENSING_INIT },

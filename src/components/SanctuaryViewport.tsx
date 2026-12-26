@@ -36,6 +36,15 @@ import {
   requestXrSessionWithDepthFallback,
   sessionHasDepthSensing,
 } from '../engine/xrDepthOcclusion';
+import { MrAnchorPinning, type AnchorPinTarget } from '../engine/mrAnchors';
+import { MrEstimatedLighting } from '../engine/mrLighting';
+import {
+  PlacementPlanner,
+  fitScaleToCeiling,
+  placementPoseForMode,
+  promptRoomCaptureIfNeeded,
+  sessionCanCaptureRoom,
+} from '../engine/mrPlacement';
 import { DEFAULT_VR_PANEL_RUNTIME, type VrPanelRuntimeState } from '../engine/vrPanelState';
 import { createVrLeftHandMenu, VrLeftHandMenu } from '../engine/vrPanel';
 import { logDiagnostic } from '../engine/diagnostics';
@@ -315,6 +324,11 @@ export const SanctuaryViewport = forwardRef<
     refreshVrMenu: () => void;
     depthSensingSupported: boolean;
     depthOcclusionEnabled: boolean;
+    mrAnchors: MrAnchorPinning;
+    mrLighting: MrEstimatedLighting;
+    placementPlanner: PlacementPlanner;
+    pendingAnchorPins: Set<string>;
+    roomCaptureUsed: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -406,7 +420,17 @@ export const SanctuaryViewport = forwardRef<
           _forwardVec,
           activeTheme
         );
-        if (eng.instances.length > 0) {
+        if (eng.xrMode === 'ar') {
+          const slot = eng.placementPlanner.reserveSlot(
+            `pending_${eng.instances.length}`,
+            'stand',
+            spawnOptions?.scale ?? 1,
+            _camWorldPos,
+            eng.physics.collectPlacementSurfaces()
+          );
+          if (slot) desiredPos = slot.position.clone();
+        }
+        if (eng.instances.length > 0 && eng.xrMode !== 'ar') {
           desiredPos.x += spawnOffset.x;
           desiredPos.z += spawnOffset.z - 0.45;
         }
@@ -474,6 +498,12 @@ export const SanctuaryViewport = forwardRef<
       if (spawnOptions?.scale && Math.abs(spawnOptions.scale - inst.scale) > 0.001) {
         eng.physics.setCharacterScale(inst, spawnOptions.scale);
       }
+      if (eng.xrMode === 'ar') {
+        const ceilingFit = fitScaleToCeiling(inst.scale, 1.65, eng.physics.getXrCeilingY());
+        if (ceilingFit.scale + 0.001 < inst.scale) {
+          eng.physics.setCharacterScale(inst, ceilingFit.scale);
+        }
+      }
       if (spawnOptions?.mode && spawnOptions.mode !== inst.mode) {
         eng.physics.setCharacterMode(inst, spawnOptions.mode);
       }
@@ -492,6 +522,21 @@ export const SanctuaryViewport = forwardRef<
       });
       eng.selectedInstanceId = inst.instanceId;
       spawnedInst = null;
+      if (eng.xrMode === 'ar') {
+        eng.placementPlanner.releaseOwner(`pending_${eng.instances.length - 1}`);
+        eng.placementPlanner.reserveSlot(
+          inst.instanceId,
+          placementPoseForMode(inst.mode),
+          inst.scale,
+          new THREE.Vector3(
+            inst.bodies.pelvis.position.x,
+            inst.bodies.pelvis.position.y,
+            inst.bodies.pelvis.position.z
+          ),
+          eng.physics.collectPlacementSurfaces()
+        );
+        eng.pendingAnchorPins.add(inst.instanceId);
+      }
 
       stageStartedAt = performance.now();
       let shaderCompileMode: 'background-parallel' | 'deferred-to-renderer' | 'skipped' = 'skipped';
@@ -783,7 +828,11 @@ export const SanctuaryViewport = forwardRef<
         eng.xrSession = session;
         eng.xrMode = mode;
         eng.depthSensingSupported = sessionHasDepthSensing(session);
-        eng.depthOcclusionEnabled = eng.depthSensingSupported;
+        eng.depthOcclusionEnabled =
+          eng.depthSensingSupported && propsRef.current.room.depthOcclusion !== false;
+        eng.physics.setMrDepthSensingActive(eng.depthOcclusionEnabled);
+        eng.mrAnchors.onSessionStart(session);
+        eng.roomCaptureUsed = false;
         const enabledXrFeatures = (session as XRSession & { enabledFeatures?: Iterable<string> }).enabledFeatures;
         logDiagnostic('info', 'xr', 'XR session feature negotiation completed', {
           mode,
@@ -827,6 +876,9 @@ export const SanctuaryViewport = forwardRef<
         if (typeof eng.renderer.xr.setFoveation === 'function') {
           eng.renderer.xr.setFoveation(1.0);
         }
+        if (mode === 'ar') {
+          eng.mrLighting.start(session);
+        }
         applyRoomThemeAndLighting(
           eng.roomBundle,
           eng.scene,
@@ -851,6 +903,11 @@ export const SanctuaryViewport = forwardRef<
           eng.xrMode = 'none';
           eng.depthSensingSupported = false;
           eng.depthOcclusionEnabled = false;
+          eng.physics.setMrDepthSensingActive(false);
+          eng.mrAnchors.onSessionEnd();
+          eng.mrLighting.stop();
+          eng.pendingAnchorPins.clear();
+          eng.roomCaptureUsed = false;
           eng.cameraRig.position.set(0, 0, 0);
           eng.cameraRig.rotation.set(0, 0, 0);
           eng.vrMenu.group.visible = false;
@@ -984,6 +1041,13 @@ export const SanctuaryViewport = forwardRef<
     const maxAnisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
     const roomBundle = createRoomsAndLighting(scene, isSoftwareGl, maxAnisotropy);
     const physics = new SanctuaryPhysicsWorld();
+    const mrAnchors = new MrAnchorPinning();
+    const mrLighting = new MrEstimatedLighting(renderer, scene, {
+      keyLight: roomBundle.keyLight,
+      hemiLight: roomBundle.hemiLight,
+    });
+    const placementPlanner = new PlacementPlanner();
+    const pendingAnchorPins = new Set<string>();
     const instances: PhysicsCharacterInstance[] = [];
     const packageSelectionOverrides = new Map<string, string | null>();
     const colliderMeshesCache: THREE.Object3D[] = [];
@@ -1028,6 +1092,10 @@ export const SanctuaryViewport = forwardRef<
         spawnedCount: instances.length,
         depthSensingSupported: eng.depthSensingSupported,
         depthOcclusionEnabled: eng.depthOcclusionEnabled,
+        roomScanAvailable: eng.physics.hasXrRoomScan(),
+        roomCaptureAvailable:
+          eng.xrMode === 'ar' && !eng.roomCaptureUsed && sessionCanCaptureRoom(eng.xrSession),
+        anchorsSupported: eng.mrAnchors.supported,
       };
       eng.vrMenu.redraw(
         menuLibrary,
@@ -1230,6 +1298,9 @@ export const SanctuaryViewport = forwardRef<
         if (idx >= 0) {
           const [removed] = eng.instances.splice(idx, 1);
           eng.physics.removeCharacter(removed, eng.scene);
+          eng.mrAnchors.unpin(instanceId);
+          eng.placementPlanner.releaseOwner(instanceId);
+          eng.pendingAnchorPins.delete(instanceId);
           rebuildColliderMeshesCache();
           if (eng.selectedInstanceId === instanceId) {
             eng.selectedInstanceId = eng.instances[0]?.instanceId ?? null;
@@ -1396,6 +1467,8 @@ export const SanctuaryViewport = forwardRef<
           inst,
           eng.xrMode === 'ar' ? 'passthrough' : propsRef.current.room.theme
         );
+        eng.mrAnchors.unpin(inst.instanceId);
+        if (eng.xrMode === 'ar') eng.pendingAnchorPins.add(inst.instanceId);
         refreshVrMenu();
       },
       onToggleGrabBehavior: () => {
@@ -1433,6 +1506,7 @@ export const SanctuaryViewport = forwardRef<
         if (!inst) return;
         const theme = eng.xrMode === 'ar' ? 'passthrough' : propsRef.current.room.theme;
         eng.physics.placeCharacterOnSurface(inst, theme);
+        if (eng.xrMode === 'ar') eng.pendingAnchorPins.add(inst.instanceId);
         refreshVrMenu();
       },
       onToggleLookAtPlayer: (instanceId: string) => {
@@ -1455,12 +1529,29 @@ export const SanctuaryViewport = forwardRef<
       onToggleDepthOcclusion: () => {
         const eng = engineRef.current;
         if (!eng || !eng.depthSensingSupported) return;
-        eng.depthOcclusionEnabled = !eng.depthOcclusionEnabled;
+        const next = !(propsRef.current.room.depthOcclusion !== false);
+        propsRef.current.onRoomChange((prev) => ({
+          ...prev,
+          depthOcclusion: next,
+        }));
+        eng.depthOcclusionEnabled = next;
         applyDepthOcclusionPreference(
           eng.renderer.xr.getDepthSensingMesh(),
           eng.depthOcclusionEnabled
         );
+        eng.physics.setMrDepthSensingActive(eng.depthOcclusionEnabled);
         refreshVrMenu();
+      },
+      onScanRoom: () => {
+        const eng = engineRef.current;
+        if (!eng?.xrSession || eng.roomCaptureUsed) return;
+        eng.roomCaptureUsed = true;
+        void promptRoomCaptureIfNeeded(eng.xrSession, eng.physics.hasXrRoomScan()).then((started) => {
+          if (!started) {
+            propsRef.current.onErrorNotice('Room scan is unavailable or a scan is already present.');
+          }
+          refreshVrMenu();
+        });
       },
       onExitVr: () => {
         const eng = engineRef.current;
@@ -1591,6 +1682,8 @@ export const SanctuaryViewport = forwardRef<
           _hoverPos,
           _ctrlQuat
         );
+        engineRef.current?.mrAnchors.unpin(near.instance.instanceId);
+        engineRef.current?.pendingAnchorPins.delete(near.instance.instanceId);
         return;
       }
 
@@ -1623,6 +1716,8 @@ export const SanctuaryViewport = forwardRef<
             hit.point,
             _ctrlQuat
           );
+          engineRef.current?.mrAnchors.unpin(inst.instanceId);
+          engineRef.current?.pendingAnchorPins.delete(inst.instanceId);
         }
       }
     };
@@ -1642,6 +1737,9 @@ export const SanctuaryViewport = forwardRef<
       if (!existing) return;
       controllerGrabState.delete(ctrlIdx);
       physics.endGrab(`ctrl-${ctrlIdx}`);
+      if (engineRef.current?.xrMode === 'ar') {
+        engineRef.current.pendingAnchorPins.add(existing.instance.instanceId);
+      }
       refreshVrMenu();
     };
 
@@ -1776,6 +1874,11 @@ export const SanctuaryViewport = forwardRef<
       refreshVrMenu,
       depthSensingSupported: false,
       depthOcclusionEnabled: false,
+      mrAnchors,
+      mrLighting,
+      placementPlanner,
+      pendingAnchorPins,
+      roomCaptureUsed: false,
     };
 
     if (navigator.xr) {
@@ -2096,6 +2199,35 @@ export const SanctuaryViewport = forwardRef<
           eng.boundedRefSpace,
           scene
         );
+        if (refSpace) {
+          for (const instanceId of eng.pendingAnchorPins) {
+            const inst = instances.find((entry) => entry.instanceId === instanceId);
+            if (!inst || inst.grabbedBy) continue;
+            const target: AnchorPinTarget = {
+              id: inst.instanceId,
+              getWorldPose: (outPos, outQuat) => {
+                outPos.set(
+                  inst.bodies.pelvis.position.x,
+                  inst.bodies.pelvis.position.y,
+                  inst.bodies.pelvis.position.z
+                );
+                outQuat.set(
+                  inst.bodies.pelvis.quaternion.x,
+                  inst.bodies.pelvis.quaternion.y,
+                  inst.bodies.pelvis.quaternion.z,
+                  inst.bodies.pelvis.quaternion.w
+                );
+              },
+              applyWorldDelta: (deltaPos, deltaQuat) => {
+                physics.applyCharacterWorldDelta(inst, deltaPos, deltaQuat);
+              },
+            };
+            eng.mrAnchors.pin(xrFrame, refSpace, target);
+          }
+          eng.pendingAnchorPins.clear();
+          eng.mrAnchors.update(xrFrame, refSpace);
+        }
+        eng.mrLighting.update();
       }
 
       _hoveredParts.clear();
