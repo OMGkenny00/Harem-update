@@ -4086,6 +4086,33 @@ function attachExtraModelToPrimary(
 
   // If outfit rest pose was adjusted to fit primary avatar, bake vertices directly into sm local space (AttachedBindMode) without losing custom normals!
   if (poseBaked) {
+    // GLTF/VRM primitives of one mesh usually share the same attribute objects. Each one
+    // must be baked exactly once, or shared vertices are re-posed for every primitive.
+    const bakeOwners = new Map<object, THREE.SkinnedMesh>();
+    const getBakeAttributes = (geom: THREE.BufferGeometry): object[] =>
+      [
+        geom.attributes?.position,
+        geom.attributes?.normal,
+        ...(geom.morphAttributes?.position ?? []),
+      ].filter(Boolean);
+    const bakesIdentically = (a: THREE.SkinnedMesh, b: THREE.SkinnedMesh): boolean =>
+      a.skeleton === b.skeleton &&
+      a.geometry.attributes.skinIndex === b.geometry.attributes.skinIndex &&
+      a.geometry.attributes.skinWeight === b.geometry.attributes.skinWeight &&
+      a.bindMatrix.equals(b.bindMatrix) &&
+      a.matrixWorld.equals(b.matrixWorld);
+    for (const sm of skinnedMeshes) {
+      if (!sm.geometry) continue;
+      const needsOwnCopy = getBakeAttributes(sm.geometry).some((attr) => {
+        const owner = bakeOwners.get(attr);
+        return owner !== undefined && !bakesIdentically(owner, sm);
+      });
+      if (needsOwnCopy) sm.geometry = sm.geometry.clone();
+      for (const attr of getBakeAttributes(sm.geometry)) {
+        if (!bakeOwners.has(attr)) bakeOwners.set(attr, sm);
+      }
+    }
+
     const tmpSkinMat = new THREE.Matrix4();
     for (const sm of skinnedMeshes) {
       const geom = sm.geometry;
@@ -4118,8 +4145,18 @@ function attachExtraModelToPrimary(
         boneMats[b] = new Float32Array(tmpSkinMat.elements);
       }
 
-      const normAttr = geom.attributes?.normal;
-      const morphPosAttrs = geom.morphAttributes?.position;
+      const ownsPosition = bakeOwners.get(posAttr) === sm;
+      const sharedNormal = geom.attributes?.normal;
+      const normAttr =
+        sharedNormal && bakeOwners.get(sharedNormal) === sm ? sharedNormal : undefined;
+      const morphPosAttrs = geom.morphAttributes?.position?.filter(
+        (attr) => attr && bakeOwners.get(attr) === sm
+      );
+      if (!ownsPosition && !normAttr && !morphPosAttrs?.length) {
+        // Another primitive already baked these shared attributes
+        geom.computeBoundingSphere();
+        continue;
+      }
       const morphRel = Boolean(geom.morphTargetsRelative);
       const mBuf = new Float32Array(16);
 
@@ -4178,15 +4215,17 @@ function attachExtraModelToPrimary(
           }
         }
 
-        const px = posAttr.getX(v);
-        const py = posAttr.getY(v);
-        const pz = posAttr.getZ(v);
-        posAttr.setXYZ(
-          v,
-          m0 * px + m4 * py + m8 * pz + m12,
-          m1 * px + m5 * py + m9 * pz + m13,
-          m2 * px + m6 * py + m10 * pz + m14
-        );
+        if (ownsPosition) {
+          const px = posAttr.getX(v);
+          const py = posAttr.getY(v);
+          const pz = posAttr.getZ(v);
+          posAttr.setXYZ(
+            v,
+            m0 * px + m4 * py + m8 * pz + m12,
+            m1 * px + m5 * py + m9 * pz + m13,
+            m2 * px + m6 * py + m10 * pz + m14
+          );
+        }
 
         if (normAttr && v < normAttr.count) {
           const nx = normAttr.getX(v);
