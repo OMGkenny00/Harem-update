@@ -3456,6 +3456,17 @@ function computeBoxOverlapRatio(a: THREE.Box3, b: THREE.Box3): { iou: number; yO
   };
 }
 
+function isPairedClothingMesh(obj: THREE.Object3D): obj is THREE.SkinnedMesh {
+  if (!(obj instanceof THREE.SkinnedMesh)) return false;
+  if (obj.userData.__sanctuaryClothingAttachment) return true;
+  const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
+  return materials.some((material) => {
+    const name = material?.name ?? '';
+    return /(?:^|[_\s])CLOTH(?:[_\s)]|$)/i.test(name) ||
+      /(?:^|[_\s])(?:SOCKS?|STOCKINGS?|GLOVES?|MITTENS?|SHOES?|BOOTS?)(?:[_\s)]|$)/i.test(name);
+  });
+}
+
 type PairedBodyMaskState = {
   originalGeometry: THREE.BufferGeometry;
   masksByGarment: Map<THREE.Object3D, Set<number>>;
@@ -3476,7 +3487,7 @@ function applyPairedBodyMaskForRoot(root: THREE.Group): void {
   const garments: THREE.SkinnedMesh[] = [];
   root.traverse((obj) => {
     if (!(obj instanceof THREE.SkinnedMesh)) return;
-    if (obj.userData.__sanctuaryClothingAttachment) garments.push(obj);
+    if (isPairedClothingMesh(obj)) garments.push(obj);
     else if (/^Body_\\(merged\\)$/i.test(obj.name) ||
       /Body_00_.*SKIN/i.test((Array.isArray(obj.material) ? obj.material : [obj.material]).map((m) => m?.name ?? '').join(' '))) {
       bodies.push(obj);
@@ -3578,7 +3589,7 @@ function buildPairedBodyMasks(root: THREE.Group): void {
   const garmentMeshes: THREE.SkinnedMesh[] = [];
   root.traverse((obj) => {
     if (!(obj instanceof THREE.SkinnedMesh)) return;
-    if (obj.userData.__sanctuaryClothingAttachment) garmentMeshes.push(obj);
+    if (isPairedClothingMesh(obj)) garmentMeshes.push(obj);
     else if (/^Body_\\(merged\\)$/i.test(obj.name) ||
       /Body_00_.*SKIN/i.test((Array.isArray(obj.material) ? obj.material : [obj.material]).map((m) => m?.name ?? '').join(' '))) {
       bodyMeshes.push(obj);
@@ -3734,7 +3745,7 @@ function buildPairedBodyMasks(root: THREE.Group): void {
 function visibleGarmentsForMask(root: THREE.Group): THREE.SkinnedMesh[] {
   const result: THREE.SkinnedMesh[] = [];
   root.traverse((obj) => {
-    if (obj instanceof THREE.SkinnedMesh && obj.userData.__sanctuaryClothingAttachment && isHierarchyVisible(obj, root)) {
+    if (isPairedClothingMesh(obj) && isHierarchyVisible(obj, root)) {
       result.push(obj);
     }
   });
