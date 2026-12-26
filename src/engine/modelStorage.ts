@@ -3496,6 +3496,9 @@ function applyPairedBodyMaskForRoot(root: THREE.Group): void {
     }
   });
 
+  for (const obj of [...bodies, ...pairedCutBodies, ...garments]) {
+    obj.userData.__sanctuaryPairedMaskRoot = root;
+  }
   const visibleGarments = garments.filter((garment) => isHierarchyVisible(garment, root));
 
   // When the secondary VRoid export contains its own pre-cut skin body, use
