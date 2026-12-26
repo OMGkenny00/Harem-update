@@ -1,5 +1,6 @@
 import { VRM } from '@pixiv/three-vrm';
 import * as THREE from 'three';
+import { isVrmGarmentMaterialName } from './avatarMaterials';
 import { ModelToggleItem } from '../types/sanctuary';
 
 export type MeshPhysicsRole =
@@ -251,6 +252,19 @@ export function buildMeshRoleMap(
     let role = roleByMeshName.get((obj.name || '').toLowerCase()) ?? 'none';
     if (role === 'none') {
       role = classifyNameRole(obj.name || '');
+    }
+
+    // Paired VRoid files reuse "Body_(merged)_N" for skin and garments, so a garment toggle can
+    // name the skin renderer too. Skin must never take the garment's flowing-cloth role.
+    if (role !== 'body') {
+      const own = (Array.isArray(obj.material) ? obj.material : [obj.material]).map((m) => m?.name ?? '');
+      if (
+        /^Body_\(merged\)/i.test(obj.name) &&
+        own.some((name) => /_SKIN\b/i.test(name)) &&
+        !own.some(isVrmGarmentMaterialName)
+      ) {
+        role = 'body';
+      }
     }
 
     // Check material names when mesh name is generic (e.g. "Mesh_0" or combined FBX mesh)

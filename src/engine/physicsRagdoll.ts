@@ -32,7 +32,6 @@ import {
 import { refreshAvatarSkeletons } from './pairedBodyMask';
 import { markSubsystemInitialized } from './buildIdentity';
 import {
-  MAX_JOINT_CORRECTION_RAD,
   isFiniteQuaternion,
   logSanityRefusal,
   shouldRefuseBoneDrive,
@@ -336,7 +335,8 @@ export interface PhysicsCharacterInstance {
   partCapsuleRadius: Record<RagdollPartKey, number>;
   proxies: Record<RagdollPartKey, THREE.Mesh>;
   proxyMats: Record<RagdollPartKey, THREE.ShaderMaterial>;
-  constraints: CANNON.PointToPointConstraint[];
+  /** Joints, joint limits and scanned-surface supports. All are attached and removed together. */
+  constraints: CANNON.Constraint[];
   constraintsAttached: boolean;
   pinnedParts: Set<RagdollPartKey>;
   pinnedAnchors: Partial<Record<RagdollPartKey, THREE.Vector3>>;
@@ -362,6 +362,7 @@ export interface PhysicsCharacterInstance {
   restChestLocalQuat: THREE.Quaternion | null;
   restUpperChestLocalQuat: THREE.Quaternion | null;
   restNeckLocalQuat: THREE.Quaternion | null;
+  restNeckWorldQuat: THREE.Quaternion | null;
   restShoulderLocalQuatL: THREE.Quaternion | null;
   restShoulderLocalQuatR: THREE.Quaternion | null;
   restHandLocalQuatL: THREE.Quaternion | null;
@@ -394,6 +395,8 @@ export interface PhysicsCharacterInstance {
   posePushOffsets: Record<RagdollPartKey, { disp: THREE.Vector3; vel: THREE.Vector3 }>;
   pushWakeUntil: number;
   sleepCalmAccum: number;
+  /** Seconds a high pelvis has stayed still although the legs were released. */
+  collapseStallTime: number;
   boobSizeScale: number;
   moveRingGroup: THREE.Group;
   moveRingOuter: THREE.Mesh;
@@ -472,8 +475,12 @@ const CLOTH_COLLIDE_KEYS: readonly RagdollPartKey[] = [
   'rightThigh',
   'rightShin',
 ];
-/** Deepest resting penetration, in metres at scale 1, that is left to Cannon's own contacts. */
-const CONTACT_REST_DEPTH = 0.003;
+/** Seconds of stillness after which a high pelvis counts as resting on furniture. */
+const MAX_COLLAPSE_STALL = 2.5;
+/** A pelvis above this share of its standing height is still held up by the legs. */
+const COLLAPSED_PELVIS_HEIGHT = 0.35;
+/** Penetration, in metres at scale 1, that the solver resolves without a position correction. */
+const SOLVER_CONTACT_DEPTH = 0.02;
 const _clothRootVel = new THREE.Vector3();
 const _lastGroundCorrectionLogAt = new Map<string, number>();
 const _lastJointCorrectionLogAt = new Map<string, number>();
@@ -490,22 +497,13 @@ const _cannonShapeOffsetWorld = new CANNON.Vec3(0, 0, 0);
 const _tmpThrustDir = new THREE.Vector3();
 const _tmpThrustQuat = new THREE.Quaternion();
 const _tmpThrustQuat2 = new THREE.Quaternion();
-const _jQ_A = new THREE.Quaternion();
-const _jQ_B = new THREE.Quaternion();
 const _jQ_InvB = new THREE.Quaternion();
 const _jQ_Rel = new THREE.Quaternion();
 const _jQ_Twist = new THREE.Quaternion();
 const _jQ_Swing = new THREE.Quaternion();
-const _jQ_RelClamped = new THREE.Quaternion();
-const _jQ_TargetB = new THREE.Quaternion();
-const _jQ_Err = new THREE.Quaternion();
-const _jAxis = new THREE.Vector3();
-const _jVec = new THREE.Vector3();
 const _jU = new THREE.Vector3();
-const _jPivotW = new THREE.Vector3();
 const _jParentDir = new THREE.Vector3();
 const _jParentQuat = new THREE.Quaternion();
-const _jGrabbedSet = new Set<RagdollPartKey>();
 const _tcPos = new THREE.Vector3();
 const _tcPosSum = new THREE.Vector3();
 const _tcQuat = new THREE.Quaternion();
@@ -634,6 +632,229 @@ function restoreAuthoredBoneScale(
   bone.scale.copy(restScale);
 }
 
+/** One scalar solver row whose position error is supplied by its constraint. */
+class SolverRow extends CANNON.Equation {
+  public error = 0;
+
+  // Cannon's solver calls computeB(h), although the base type declares computeB(a, b, h)
+  public computeB(...args: number[]): number {
+    const h = args[args.length - 1];
+    return -this.error * this.a - this.computeGW() * this.b - h * this.computeGiMf();
+  }
+}
+
+const _limitQuatA = new THREE.Quaternion();
+const _limitRel = new THREE.Quaternion();
+const _limitSwing = new THREE.Quaternion();
+const _limitTwist = new THREE.Quaternion();
+const _limitDir = new THREE.Vector3();
+const _limitStep = new THREE.Vector3();
+const _limitAxis = new THREE.Vector3();
+/** Angle before a stop at which the joint starts to slow down, in radians. */
+const LIMIT_APPROACH = 0.15;
+
+/**
+ * Anatomical range of one joint, solved together with contacts and joint pivots.
+ * Bend, sideways swing and twist each have their own one-sided row, so a knee or elbow can
+ * be held in all three directions at once. Three weak friction rows stand in for the
+ * passive resistance of the joint.
+ */
+class JointLimitConstraint extends CANNON.Constraint {
+  private readonly twistRow: SolverRow;
+  private readonly bendRow: SolverRow;
+  private readonly sideRow: SolverRow;
+
+  constructor(
+    bodyA: CANNON.Body,
+    bodyB: CANNON.Body,
+    private readonly limit: JointAngularLimit,
+    private readonly onViolation: (angle: number) => void
+  ) {
+    super(bodyA, bodyB);
+    const makeRow = (min: number, max: number) => {
+      const row = new SolverRow(bodyA, bodyB, min, max);
+      row.setSpookParams(1e7, 3, 1 / 60);
+      this.equations.push(row);
+      return row;
+    };
+    const friction = 0.04 * bodyB.mass;
+    for (let axis = 0; axis < 3; axis++) {
+      const row = makeRow(-friction, friction);
+      const unit = [0, 0, 0];
+      unit[axis] = 1;
+      row.jacobianElementA.rotational.set(-unit[0], -unit[1], -unit[2]);
+      row.jacobianElementB.rotational.set(unit[0], unit[1], unit[2]);
+    }
+    this.twistRow = makeRow(0, 1e6);
+    this.bendRow = makeRow(0, 1e6);
+    this.sideRow = makeRow(0, 1e6);
+  }
+
+  /** Limb direction, in the parent's frame, at the given bend and side angles. */
+  private directionAt(bend: number, side: number, out: THREE.Vector3): THREE.Vector3 {
+    const { twistAxis, flexTargetAxis, sideAxis } = this.limit;
+    const theta = Math.hypot(bend, side);
+    const k = theta > 1e-6 ? Math.sin(theta) / theta : 1;
+    return out
+      .copy(twistAxis)
+      .multiplyScalar(Math.cos(theta))
+      .addScaledVector(flexTargetAxis, bend * k)
+      .addScaledVector(sideAxis, side * k);
+  }
+
+  /** `room` is the angle left before the stop, negative once past it. `axis` turns back inside. */
+  private setRow(row: SolverRow, room: number, axis: THREE.Vector3): void {
+    row.enabled = room < LIMIT_APPROACH && axis.lengthSq() > 1e-8;
+    if (!row.enabled) return;
+    axis.normalize().applyQuaternion(_limitQuatA);
+    row.jacobianElementA.rotational.set(-axis.x, -axis.y, -axis.z);
+    row.jacobianElementB.rotational.set(axis.x, axis.y, axis.z);
+    // Capped so a badly violated joint returns smoothly instead of being flung back
+    row.error = Math.max(-0.2, room);
+  }
+
+  /** Row that opposes moving further along (bend, side) in angle space. */
+  private setSwingRow(
+    row: SolverRow,
+    bend: number,
+    side: number,
+    outBend: number,
+    outSide: number,
+    room: number
+  ): void {
+    const h = 1e-3;
+    this.directionAt(bend + outBend * h, side + outSide * h, _limitStep).sub(_limitDir);
+    _limitAxis.crossVectors(_limitDir, _limitStep).negate().multiplyScalar(1 / h);
+    this.setRow(row, room, _limitAxis);
+  }
+
+  public update(): void {
+    const { bodyA, bodyB, limit } = this;
+    const qa = bodyA.quaternion;
+    const qb = bodyB.quaternion;
+    _limitQuatA.set(qa.x, qa.y, qa.z, qa.w).normalize();
+    _limitRel.copy(_limitQuatA).invert();
+    _limitRel.multiply(_limitSwing.set(qb.x, qb.y, qb.z, qb.w)).normalize();
+    if (_limitRel.w < 0) _limitRel.set(-_limitRel.x, -_limitRel.y, -_limitRel.z, -_limitRel.w);
+
+    const t = limit.twistAxis;
+    const along = _limitRel.x * t.x + _limitRel.y * t.y + _limitRel.z * t.z;
+    const twist = 2 * Math.atan2(along, _limitRel.w);
+    _limitTwist.setFromAxisAngle(t, twist);
+    _limitSwing.copy(_limitTwist).invert().premultiply(_limitRel);
+    _limitDir.copy(t).applyQuaternion(_limitSwing).normalize();
+    const cosTheta = THREE.MathUtils.clamp(_limitDir.dot(t), -1, 1);
+    const towardBend = _limitDir.dot(limit.flexTargetAxis);
+    const towardSide = _limitDir.dot(limit.sideAxis);
+    const sinTheta = Math.hypot(towardBend, towardSide);
+    const theta = Math.atan2(sinTheta, cosTheta);
+    const bend = sinTheta > 1e-6 ? (theta * towardBend) / sinTheta : theta > 1 ? theta : 0;
+    const side = sinTheta > 1e-6 ? (theta * towardSide) / sinTheta : 0;
+    this.directionAt(bend, side, _limitDir);
+    let worst = 0;
+
+    const twistHigh = limit.twistMax - twist;
+    const twistLow = twist - limit.twistMin;
+    const twistRoom = Math.min(twistHigh, twistLow);
+    this.setRow(
+      this.twistRow,
+      twistRoom,
+      _limitAxis.copy(_limitDir).multiplyScalar(twistHigh < twistLow ? -1 : 1)
+    );
+    worst = Math.max(worst, -twistRoom);
+
+    if (limit.isHinge) {
+      const bendHigh = limit.flexMax - bend;
+      const bendLow = bend - limit.flexMin;
+      const bendRoom = Math.min(bendHigh, bendLow);
+      this.setSwingRow(this.bendRow, bend, side, bendHigh < bendLow ? 1 : -1, 0, bendRoom);
+      const sideHigh = limit.sideMax - side;
+      const sideLow = side - limit.sideMin;
+      const sideRoom = Math.min(sideHigh, sideLow);
+      this.setSwingRow(this.sideRow, bend, side, 0, sideHigh < sideLow ? 1 : -1, sideRoom);
+      worst = Math.max(worst, -bendRoom, -sideRoom);
+    } else {
+      // Ball joints use the same elliptical range as clampQuatToJointLimit
+      const midBend = 0.5 * (limit.flexMin + limit.flexMax);
+      const midSide = 0.5 * (limit.sideMin + limit.sideMax);
+      const radBend = Math.max(0.05, 0.5 * (limit.flexMax - limit.flexMin));
+      const radSide = Math.max(0.05, 0.5 * (limit.sideMax - limit.sideMin));
+      const db = bend - midBend;
+      const ds = side - midSide;
+      const n = Math.hypot(db / radBend, ds / radSide);
+      const room = n > 1e-4 ? Math.hypot(db, ds) * (1 / n - 1) : Infinity;
+      const gradBend = db / (radBend * radBend);
+      const gradSide = ds / (radSide * radSide);
+      const grad = Math.max(1e-9, Math.hypot(gradBend, gradSide));
+      this.setSwingRow(this.bendRow, bend, side, gradBend / grad, gradSide / grad, room);
+      this.sideRow.enabled = false;
+      worst = Math.max(worst, -room);
+    }
+    if (worst > 0) this.onViolation(worst);
+  }
+}
+
+const _supportOffset = new CANNON.Vec3();
+
+/** Holds one ragdoll part up on a scanned surface, which has no Cannon collider of its own. */
+class ScannedSupportConstraint extends CANNON.Constraint {
+  /** Surface height under each collision sphere, or null where there is none. */
+  public readonly heights: (number | null)[];
+  private readonly rows: { normal: SolverRow; dragX: SolverRow; dragZ: SolverRow }[];
+
+  constructor(
+    anchor: CANNON.Body,
+    body: CANNON.Body,
+    public readonly partKey: RagdollPartKey,
+    private readonly shape: { radius: number; offsets: THREE.Vector3[] },
+    private readonly getScale: () => number
+  ) {
+    super(anchor, body, { wakeUpBodies: false });
+    this.heights = shape.offsets.map(() => null);
+    this.rows = shape.offsets.map(() => {
+      const makeRow = (min: number, max: number) => {
+        const row = new SolverRow(anchor, body, min, max);
+        row.setSpookParams(1e7, 4, 1 / 60);
+        row.enabled = false;
+        this.equations.push(row);
+        return row;
+      };
+      const drag = (0.85 * body.mass * 9.81) / shape.offsets.length;
+      return { normal: makeRow(0, 1e6), dragX: makeRow(-drag, drag), dragZ: makeRow(-drag, drag) };
+    });
+  }
+
+  public update(): void {
+    const scale = this.getScale();
+    const radius = this.shape.radius * scale;
+    for (let i = 0; i < this.rows.length; i++) {
+      const { normal, dragX, dragZ } = this.rows[i];
+      const height = this.heights[i];
+      const offset = this.shape.offsets[i];
+      _supportOffset.set(offset.x * scale, offset.y * scale, offset.z * scale);
+      this.bodyB.quaternion.vmult(_supportOffset, _supportOffset);
+      const gap =
+        height === null ? Infinity : this.bodyB.position.y + _supportOffset.y - radius - height;
+      const touching = gap < 0;
+      normal.enabled = touching;
+      dragX.enabled = touching;
+      dragZ.enabled = touching;
+      if (!touching) continue;
+      // Contact point relative to the body centre, crossed with each row's direction
+      const rx = _supportOffset.x;
+      const ry = _supportOffset.y - radius;
+      const rz = _supportOffset.z;
+      normal.jacobianElementB.spatial.set(0, 1, 0);
+      normal.jacobianElementB.rotational.set(-rz, 0, rx);
+      normal.error = Math.max(-0.03, gap);
+      dragX.jacobianElementB.spatial.set(1, 0, 0);
+      dragX.jacobianElementB.rotational.set(0, rz, -ry);
+      dragZ.jacobianElementB.spatial.set(0, 0, 1);
+      dragZ.jacobianElementB.rotational.set(ry, -rx, 0);
+    }
+  }
+}
+
 interface AuthoredNodeTransform {
   position: THREE.Vector3;
   quaternion: THREE.Quaternion;
@@ -707,7 +928,8 @@ export class SanctuaryPhysicsWorld {
   } | null = null;
   private readonly ragdollMat: CANNON.Material;
   private readonly envMat: CANNON.Material;
-  private activeStepInsts: PhysicsCharacterInstance[] = [];
+  /** Static, shapeless body that scanned-surface supports push against. */
+  private readonly supportAnchor = new CANNON.Body({ mass: 0 });
   /** Penetration last answered for each touching "probe:part" pair in ragdoll modes. */
   private readonly probeContacts = new WeakMap<PhysicsCharacterInstance, Map<string, number>>();
   private readonly activeGrabs = new Map<
@@ -732,7 +954,7 @@ export class SanctuaryPhysicsWorld {
     this.world.allowSleep = true;
     this.world.broadphase = new CANNON.SAPBroadphase(this.world);
     const solver = new CANNON.GSSolver();
-    solver.iterations = 24;
+    solver.iterations = 40;
     solver.tolerance = 0.0005;
     this.world.solver = solver;
 
@@ -754,16 +976,6 @@ export class SanctuaryPhysicsWorld {
         contactEquationRelaxation: 6,
       })
     );
-
-    // Enforce joint angular stops AFTER solver.solve() and BEFORE integrate(dt) on every physics substep
-    this.world.addEventListener('preStep', () => {
-      for (let i = 0; i < this.activeStepInsts.length; i++) {
-        const inst = this.activeStepInsts[i];
-        if (usesDynamicRagdoll(inst.mode) && inst.constraintsAttached && inst.jointLimits.length > 0) {
-          this.enforceRagdollJointLimits(inst);
-        }
-      }
-    });
 
     this.rebuildEnvironmentColliders('loft');
     markSubsystemInitialized('physics');
@@ -997,7 +1209,8 @@ export class SanctuaryPhysicsWorld {
         bestDist = ringDist;
         bestInst = inst;
         bestKey = 'moveRing';
-        outHitPoint.set(          THREE.MathUtils.clamp(worldPos.x, ringPos.x - ringR, ringPos.x + ringR),
+        outHitPoint.set(
+          THREE.MathUtils.clamp(worldPos.x, ringPos.x - ringR, ringPos.x + ringR),
           ringPos.y,
           THREE.MathUtils.clamp(worldPos.z, ringPos.z - ringR, ringPos.z + ringR)
         );
@@ -1996,7 +2209,8 @@ export class SanctuaryPhysicsWorld {
       .slice(2, 6)}`;
     const visualRoot = asset.sceneRoot;
     visualRoot.position.set(0, 0, 0);
-    visualRoot.quaternion.identity();    visualRoot.scale.setScalar(1);
+    visualRoot.quaternion.identity();
+    visualRoot.scale.setScalar(1);
     captureOrRestoreAuthoredRigRest(visualRoot);
     scene.add(visualRoot);
 
@@ -2011,7 +2225,8 @@ export class SanctuaryPhysicsWorld {
 
     // Record the actual FBX/VRM humanoid mapping before physics starts driving bones.
     const rigBoneEntries: [string, THREE.Object3D | null][] = [
-      ['hips', bones.hips], ['spine', bones.spine], ['chest', bones.chest], ['upperChest', bones.upperChest], ['head', bones.head],
+      ['hips', bones.hips], ['spine', bones.spine], ['chest', bones.chest], ['upperChest', bones.upperChest],
+      ['neck', bones.neck], ['head', bones.head],
       ['leftShoulder', bones.leftShoulder], ['leftUpperArm', bones.leftUpperArm],
       ['leftLowerArm', bones.leftLowerArm], ['leftHand', bones.leftHand],
       ['rightShoulder', bones.rightShoulder], ['rightUpperArm', bones.rightUpperArm],
@@ -2057,6 +2272,11 @@ export class SanctuaryPhysicsWorld {
         rigWarnings.push(`${side} arm segment length looks abnormal (${length.toFixed(3)}m)`);
       }
     });
+    if (!bones.neck) {
+      rigWarnings.push('neck is not mapped');
+    } else if (!isDescendantOfBone(bones.head, bones.neck)) {
+      rigWarnings.push('head is not a descendant of the mapped neck');
+    }
     logDiagnostic(rigWarnings.length > 0 ? 'warning' : 'info', 'model-rig', 'Avatar humanoid rig mapping audit', {
       modelId,
       modelName: name,
@@ -2069,6 +2289,9 @@ export class SanctuaryPhysicsWorld {
     const restChestLocalQuat = bones.chest ? bones.chest.quaternion.clone() : null;
     const restUpperChestLocalQuat = bones.upperChest ? bones.upperChest.quaternion.clone() : null;
     const restNeckLocalQuat = bones.neck ? bones.neck.quaternion.clone() : null;
+    const restNeckWorldQuat = bones.neck
+      ? bones.neck.getWorldQuaternion(new THREE.Quaternion())
+      : null;
     const restShoulderLocalQuatL = bones.leftShoulder ? bones.leftShoulder.quaternion.clone() : null;
     const restShoulderLocalQuatR = bones.rightShoulder ? bones.rightShoulder.quaternion.clone() : null;
     const restHandLocalQuatL = bones.leftHand ? bones.leftHand.quaternion.clone() : null;
@@ -2343,7 +2566,7 @@ export class SanctuaryPhysicsWorld {
       rightShin: makeCapsuleBody('rightShin', 3.5, pShinRMid, 0.053, restShinDirR, shinSpanR * 0.42),
     };
 
-    const constraints: CANNON.PointToPointConstraint[] = [];
+    const constraints: CANNON.Constraint[] = [];
     type JointMetaEntry = {
       constraint: CANNON.PointToPointConstraint;
       basePivotA: THREE.Vector3;
@@ -2995,7 +3218,8 @@ export class SanctuaryPhysicsWorld {
     clothBones.forEach((cb) => {
       if (cb.kind !== 'boob') return;
       const wp = cb.bone.getWorldPosition(new THREE.Vector3());
-      const dx = wp.x - rPelvis.x;      const dz = wp.z - rPelvis.z;
+      const dx = wp.x - rPelvis.x;
+      const dz = wp.z - rPelvis.z;
       const side = dx * avatarRight.x + dz * avatarRight.z;
       if (side < 0 && !breastBonePts.left) breastBonePts.left = wp;
       else if (side >= 0 && !breastBonePts.right) breastBonePts.right = wp;
@@ -3150,6 +3374,7 @@ export class SanctuaryPhysicsWorld {
       restChestLocalQuat,
       restUpperChestLocalQuat,
       restNeckLocalQuat,
+      restNeckWorldQuat,
       restShoulderLocalQuatL,
       restShoulderLocalQuatR,
       restHandLocalQuatL,
@@ -3182,6 +3407,7 @@ export class SanctuaryPhysicsWorld {
       posePushOffsets,
       pushWakeUntil: 0,
       sleepCalmAccum: 0,
+      collapseStallTime: 0,
       boobSizeScale,
       moveRingGroup,
       moveRingOuter,
@@ -3203,6 +3429,28 @@ export class SanctuaryPhysicsWorld {
       softBodyState,
       softPhysUniforms,
     };
+
+    jointLimits.forEach((limit) => {
+      const limitConstraint = new JointLimitConstraint(
+        bodies[limit.partA],
+        bodies[limit.partB],
+        limit,
+        (angle) => this.reportJointLimit(inst, limit, angle)
+      );
+      constraints.push(limitConstraint);
+      this.world.addConstraint(limitConstraint);
+    });
+    ALL_PART_KEYS.forEach((key) => {
+      const support = new ScannedSupportConstraint(
+        this.supportAnchor,
+        bodies[key],
+        key,
+        baseBodyShapes[key],
+        () => inst.scale
+      );
+      constraints.push(support);
+      this.world.addConstraint(support);
+    });
 
     if (bones.hips) {
       visualRoot.position.set(
@@ -3479,6 +3727,7 @@ export class SanctuaryPhysicsWorld {
   private wakeRagdoll(inst: PhysicsCharacterInstance): void {
     if (!usesDynamicRagdoll(inst.mode)) return;
     inst.sleepCalmAccum = 0;
+    inst.collapseStallTime = 0;
     ALL_PART_KEYS.forEach((key) => {
       const body = inst.bodies[key];
       if (body.type === CANNON.Body.DYNAMIC) body.wakeUp();
@@ -3540,10 +3789,9 @@ export class SanctuaryPhysicsWorld {
     const shapeData = inst.baseBodyShapes[partKey];
     if (!shapeData) return;
     const scaledRadius = shapeData.radius * inst.scale;
-    // Cannon rests bodies on, or slightly inside, a surface. This pass must agree with it:
-    // lifting a resting body clear of the surface breaks the contact, so it falls, touches
-    // down and is lifted again on every frame.
-    const restDepth = CONTACT_REST_DEPTH * inst.scale;
+    // The solver supports the body at every surface. This is only a recovery for a part that
+    // ended up inside one, because moving a part by itself pulls its joints apart.
+    const restDepth = SOLVER_CONTACT_DEPTH * inst.scale;
     let requiredCenterY = scaledRadius - restDepth;
     let selectedSupportSurfaceY = 0;
     let selectedSupportQueryY = 0;
@@ -3617,6 +3865,105 @@ export class SanctuaryPhysicsWorld {
             supportPenetration: Number(selectedSupportPenetration.toFixed(3)),
           });
         }
+      }
+    }
+  }
+
+  /**
+   * Nothing holds an unconscious body's knees straight. Without this, a symmetric avatar
+   * balances on locked legs for seconds before gravity tips it over. The legs only start to
+   * bend in their natural direction; gravity does the rest.
+   */
+  private releaseLegs(inst: PhysicsCharacterInstance): void {
+    for (let j = 0; j < inst.jointLimits.length; j++) {
+      const { partA, partB, sideAxis } = inst.jointLimits[j];
+      const isThigh = partB === 'leftThigh' || partB === 'rightThigh';
+      const isShin = partB === 'leftShin' || partB === 'rightShin';
+      if (!isThigh && !isShin) continue;
+      // Twist axis x bend direction: turning about it bends the joint
+      const q = inst.bodies[partA].quaternion;
+      _tmpAxis.copy(sideAxis).applyQuaternion(_tmpQuat.set(q.x, q.y, q.z, q.w));
+      // One leg leads, so the body goes down to one side instead of folding into a kneel
+      const lead = partB === 'leftThigh' || partB === 'leftShin' ? 1 : 0.25;
+      const speed = (isThigh ? 0.6 : 1.2) * lead;
+      const targets = isThigh
+        ? [partB, partB === 'leftThigh' ? ('leftShin' as const) : ('rightShin' as const)]
+        : [partB];
+      targets.forEach((key) => {
+        const body = inst.bodies[key];
+        if (body.type !== CANNON.Body.DYNAMIC) return;
+        body.angularVelocity.x += _tmpAxis.x * speed;
+        body.angularVelocity.y += _tmpAxis.y * speed;
+        body.angularVelocity.z += _tmpAxis.z * speed;
+      });
+    }
+  }
+
+  /** Recover a part that left the room. */
+  private clampPartToRoom(inst: PhysicsCharacterInstance, key: RagdollPartKey): boolean {
+    // Virtual rooms have wall colliders. A margin wider than the part would keep dragging a
+    // body that rests against a wall off its joints. Passthrough edges may have no collider.
+    const margin =
+      this.currentTheme === 'passthrough'
+        ? 0.14 * inst.scale
+        : Math.max(0, inst.baseBodyShapes[key].radius - SOLVER_CONTACT_DEPTH) * inst.scale;
+    return this.clampHorizontalInPlace(inst.bodies[key].position, margin, this.currentTheme);
+  }
+
+  private reportJointLimit(
+    inst: PhysicsCharacterInstance,
+    limit: JointAngularLimit,
+    angle: number
+  ): void {
+    if (angle <= 0.15) return;
+    const now = Date.now();
+    if (now - (_lastJointCorrectionLogAt.get(inst.instanceId) ?? 0) <= 5000) return;
+    _lastJointCorrectionLogAt.set(inst.instanceId, now);
+    logDiagnostic('warning', 'ragdoll-joints', 'Joint pushed past its angular limit', {
+      instanceId: inst.instanceId,
+      modelId: inst.modelId,
+      joint: `${limit.partA}->${limit.partB}`,
+      overshootDegrees: Number(THREE.MathUtils.radToDeg(angle).toFixed(1)),
+    });
+  }
+
+  /** Sample the scanned room under each awake part. Cannon already collides with the rest. */
+  private refreshScannedSupports(inst: PhysicsCharacterInstance): void {
+    if (!usesDynamicRagdoll(inst.mode) || !inst.constraintsAttached) return;
+    for (let c = 0; c < inst.constraints.length; c++) {
+      const support = inst.constraints[c];
+      if (!(support instanceof ScannedSupportConstraint)) continue;
+      const body = support.bodyB;
+      if (body.type !== CANNON.Body.DYNAMIC || body.sleepState === CANNON.Body.SLEEPING) continue;
+      const shape = inst.baseBodyShapes[support.partKey];
+      const radius = shape.radius * inst.scale;
+      const captureDepth = Math.max(0.035, radius * 1.25 + 0.025);
+      for (let si = 0; si < shape.offsets.length; si++) {
+        const offset = shape.offsets[si];
+        _cannonShapeOffsetLocal.set(
+          offset.x * inst.scale,
+          offset.y * inst.scale,
+          offset.z * inst.scale
+        );
+        body.quaternion.vmult(_cannonShapeOffsetLocal, _cannonShapeOffsetWorld);
+        const centerY = body.position.y + _cannonShapeOffsetWorld.y;
+        const queryY = centerY + radius + 0.015;
+        const hit = this.surfaceQuery.sampleDown(
+          this.xrRaycastMeshes,
+          body.position.x + _cannonShapeOffsetWorld.x,
+          body.position.z + _cannonShapeOffsetWorld.z,
+          Math.max(queryY + 0.28, 1.65),
+          performance.now(),
+          5.2
+        );
+        const height =
+          hit && hit.point.y <= queryY + 0.08 && hit.point.y - (centerY - radius) <= captureDepth
+            ? hit.point.y
+            : null;
+        const previous = support.heights[si];
+        // Scan noise of a few millimetres must not keep pushing a resting body
+        if (height !== null && previous !== null && Math.abs(height - previous) < 0.006) continue;
+        support.heights[si] = height;
       }
     }
   }
@@ -3710,6 +4057,7 @@ export class SanctuaryPhysicsWorld {
     inst.poseDropVelY = 0;
     inst.pushWakeUntil = 0;
     inst.sleepCalmAccum = 0;
+    inst.collapseStallTime = 0;
     ALL_PART_KEYS.forEach((k) => {
       inst.posePushOffsets[k].disp.set(0, 0, 0);
       inst.posePushOffsets[k].vel.set(0, 0, 0);
@@ -3919,6 +4267,7 @@ export class SanctuaryPhysicsWorld {
     inst.pinnedParts.clear();
     inst.pinnedAnchors = {};
     inst.sleepCalmAccum = 0;
+    inst.collapseStallTime = 0;
     if (usesDynamicRagdoll(inst.mode)) {
       ALL_PART_KEYS.forEach((k) => {
         const b = inst.bodies[k];
@@ -3994,7 +4343,8 @@ export class SanctuaryPhysicsWorld {
 
     inst.jointMeta.forEach(({ constraint, basePivotA, basePivotB }) => {
       constraint.pivotA.set(
-        basePivotA.x * clamped,        basePivotA.y * clamped,
+        basePivotA.x * clamped,
+        basePivotA.y * clamped,
         basePivotA.z * clamped
       );
       constraint.pivotB.set(
@@ -4189,6 +4539,7 @@ export class SanctuaryPhysicsWorld {
     }
     const liftY = Math.max(0.5, 1.35 - p.y);
     inst.sleepCalmAccum = 0;
+    inst.collapseStallTime = 0;
     ALL_PART_KEYS.forEach((k) => {
       const b = inst.bodies[k];
       b.position.x += dx;
@@ -4248,6 +4599,7 @@ export class SanctuaryPhysicsWorld {
     inst.poseDropping = false;
     inst.poseDropVelY = 0;
     inst.sleepCalmAccum = 0;
+    inst.collapseStallTime = 0;
     this.reanchorClothBones(inst, false);
 
     if (partKey === 'moveRing') {
@@ -4415,6 +4767,7 @@ export class SanctuaryPhysicsWorld {
       mode: inst.mode,
     });
     inst.sleepCalmAccum = 0;
+    inst.collapseStallTime = 0;
     inst.bodies.pelvis.linearDamping = 0.28;
     inst.bodies.pelvis.angularDamping = 0.64;
 
@@ -4544,312 +4897,6 @@ export class SanctuaryPhysicsWorld {
       inst.proxies[k].geometry.dispose();
       inst.proxyMats[k].dispose();
     });
-  }
-
-  private enforceRagdollJointLimits(inst: PhysicsCharacterInstance): void {
-    _jGrabbedSet.clear();
-    this.activeGrabs.forEach((g) => {
-      if (g.instance === inst && g.partKey !== 'moveRing') {
-        _jGrabbedSet.add(g.partKey);
-      }
-    });
-
-    const sScale = inst.scale;
-
-    for (let iter = 0; iter < 3; iter++) {
-      for (let j = 0; j < inst.jointLimits.length; j++) {
-        const jl = inst.jointLimits[j];
-        if (jl.freeSwing) continue;
-        const bodyA = inst.bodies[jl.partA];
-        const bodyB = inst.bodies[jl.partB];
-
-        const aPin = bodyA.type !== CANNON.Body.DYNAMIC;
-        const bPin = bodyB.type !== CANNON.Body.DYNAMIC;
-        if (aPin && bPin) continue;
-        const aGrab = _jGrabbedSet.has(jl.partA);
-        const bGrab = _jGrabbedSet.has(jl.partB);
-        if (aGrab && bGrab) continue;
-
-        const aSleep = bodyA.sleepState === CANNON.Body.SLEEPING;
-        const bSleep = bodyB.sleepState === CANNON.Body.SLEEPING;
-        if (aSleep && bSleep) continue;
-
-        let wA = 0;
-        let wB = 1;
-        if (aPin || aGrab || (aSleep && !bGrab)) {
-          wA = 0;
-          wB = 1;
-        } else if (bPin || (bSleep && !aGrab)) {
-          wA = 1;
-          wB = 0;
-        } else if (bGrab) {
-          // A grabbed child stays inside its own angular range; do not rotate its parent
-          // to accommodate an over-rotated controller pose.
-          wA = 0;
-          wB = 1;
-        } else {
-          const invA = 1 / Math.max(0.5, bodyA.mass);
-          const invB = 1 / Math.max(0.5, bodyB.mass);
-          const sumInv = invA + invB;
-          wA = invA / sumInv;
-          wB = invB / sumInv;
-        }
-        if ((aSleep && wA === 0 && (bSleep || bPin)) || (bSleep && wB === 0 && (aSleep || aPin))) continue;
-
-        const aSpeedSq = bodyA.velocity.lengthSquared() + bodyA.angularVelocity.lengthSquared();
-        const bSpeedSq = bodyB.velocity.lengthSquared() + bodyB.angularVelocity.lengthSquared();
-
-        // Relaxed-joint viscous damping on first pass stops chain chatter and creates natural heavy limb draping
-        if (iter === 0 && !aGrab && !bGrab) {
-          const rWx = bodyB.angularVelocity.x - bodyA.angularVelocity.x;
-          const rWy = bodyB.angularVelocity.y - bodyA.angularVelocity.y;
-          const rWz = bodyB.angularVelocity.z - bodyA.angularVelocity.z;
-          const dampFrac = aSpeedSq < 0.25 && bSpeedSq < 0.25 ? 0.24 : 0.12;
-          if (!bPin && !bSleep && wB > 0) {
-            bodyB.angularVelocity.x -= rWx * dampFrac * wB;
-            bodyB.angularVelocity.y -= rWy * dampFrac * wB;
-            bodyB.angularVelocity.z -= rWz * dampFrac * wB;
-          }
-          if (!aPin && !aSleep && wA > 0) {
-            bodyA.angularVelocity.x += rWx * dampFrac * wA;
-            bodyA.angularVelocity.y += rWy * dampFrac * wA;
-            bodyA.angularVelocity.z += rWz * dampFrac * wA;
-          }
-        }
-
-        _jQ_A.set(bodyA.quaternion.x, bodyA.quaternion.y, bodyA.quaternion.z, bodyA.quaternion.w);
-        _jQ_B.set(bodyB.quaternion.x, bodyB.quaternion.y, bodyB.quaternion.z, bodyB.quaternion.w);
-        if (
-          !Number.isFinite(_jQ_A.x + _jQ_A.y + _jQ_A.z + _jQ_A.w) ||
-          !Number.isFinite(_jQ_B.x + _jQ_B.y + _jQ_B.z + _jQ_B.w) ||
-          _jQ_A.lengthSq() < 1e-10 ||
-          _jQ_B.lengthSq() < 1e-10
-        ) {
-          continue;
-        }
-        _jQ_A.normalize();
-        _jQ_B.normalize();
-        _jQ_InvB.copy(_jQ_A).invert();
-        _jQ_Rel.copy(_jQ_InvB).multiply(_jQ_B).normalize();
-        if (_jQ_Rel.w < 0) _jQ_Rel.set(-_jQ_Rel.x, -_jQ_Rel.y, -_jQ_Rel.z, -_jQ_Rel.w);
-
-        const dotV =
-          _jQ_Rel.x * jl.twistAxis.x +
-          _jQ_Rel.y * jl.twistAxis.y +
-          _jQ_Rel.z * jl.twistAxis.z;
-        _jQ_Twist.set(jl.twistAxis.x * dotV, jl.twistAxis.y * dotV, jl.twistAxis.z * dotV, _jQ_Rel.w);
-        const twLenSq = _jQ_Twist.lengthSq();
-        if (twLenSq < 1e-10) {
-          _jQ_Twist.identity();
-        } else {
-          _jQ_Twist.normalize();
-        }
-        if (_jQ_Twist.w < 0) {
-          _jQ_Twist.set(-_jQ_Twist.x, -_jQ_Twist.y, -_jQ_Twist.z, -_jQ_Twist.w);
-        }
-        const tDot =
-          _jQ_Twist.x * jl.twistAxis.x +
-          _jQ_Twist.y * jl.twistAxis.y +
-          _jQ_Twist.z * jl.twistAxis.z;
-        let twistAngle = 2 * Math.atan2(tDot, _jQ_Twist.w);
-        let violated = false;
-        if (twistAngle < jl.twistMin) {
-          twistAngle = jl.twistMin;
-          violated = true;
-        } else if (twistAngle > jl.twistMax) {
-          twistAngle = jl.twistMax;
-          violated = true;
-        }
-
-        _jQ_Swing.copy(_jQ_Twist).invert().premultiply(_jQ_Rel).normalize();
-        if (_jQ_Swing.w < 0) _jQ_Swing.set(-_jQ_Swing.x, -_jQ_Swing.y, -_jQ_Swing.z, -_jQ_Swing.w);
-        if (violated) {
-          _jQ_Twist.setFromAxisAngle(jl.twistAxis, twistAngle);
-        }
-
-        _jU.copy(jl.twistAxis).applyQuaternion(_jQ_Swing);
-        const cT = THREE.MathUtils.clamp(_jU.dot(jl.twistAxis), -1, 1);
-        const cF = _jU.dot(jl.flexTargetAxis);
-        const cS = _jU.dot(jl.sideAxis);
-        const theta = Math.acos(cT);
-        if (theta > 1e-4) {
-          const sinT = Math.hypot(cF, cS);
-          const angF = sinT > 1e-6 ? theta * (cF / sinT) : theta;
-          const angS = sinT > 1e-6 ? theta * (cS / sinT) : 0;
-          let clF = angF;
-          let clS = angS;
-          let swingViolated = false;
-
-          if (jl.isHinge) {
-            if (clF < jl.flexMin) {
-              clF = jl.flexMin;
-              swingViolated = true;
-            } else if (clF > jl.flexMax) {
-              clF = jl.flexMax;
-              swingViolated = true;
-            }
-            if (clS < jl.sideMin) {
-              clS = jl.sideMin;
-              swingViolated = true;
-            } else if (clS > jl.sideMax) {
-              clS = jl.sideMax;
-              swingViolated = true;
-            }
-          } else {
-            const midF = 0.5 * (jl.flexMin + jl.flexMax);
-            const radF = Math.max(0.05, 0.5 * (jl.flexMax - jl.flexMin));
-            const midS = 0.5 * (jl.sideMin + jl.sideMax);
-            const radS = Math.max(0.05, 0.5 * (jl.sideMax - jl.sideMin));
-            const nx = (angF - midF) / radF;
-            const ny = (angS - midS) / radS;
-            const n2 = nx * nx + ny * ny;
-            if (n2 > 1.0001) {
-              const invN = 1 / Math.sqrt(n2);
-              clF = midF + nx * invN * radF;
-              clS = midS + ny * invN * radS;
-              swingViolated = true;
-            }
-          }
-
-          if (swingViolated) {
-            violated = true;
-            const clTheta = Math.min(Math.PI - 0.02, Math.hypot(clF, clS));
-            if (clTheta < 1e-5) {
-              _jQ_Swing.identity();
-            } else {
-              const scaleS = Math.sin(clTheta) / clTheta;
-              _jU
-                .copy(jl.twistAxis)
-                .multiplyScalar(Math.cos(clTheta))
-                .addScaledVector(jl.flexTargetAxis, clF * scaleS)
-                .addScaledVector(jl.sideAxis, clS * scaleS);
-              if (_jU.lengthSq() > 1e-8) {
-                _jU.normalize();
-                _jQ_Swing.setFromUnitVectors(jl.twistAxis, _jU);
-              } else {
-                _jQ_Swing.identity();
-              }
-            }
-          }
-        }
-
-        if (!violated) continue;
-
-        _jQ_RelClamped.copy(_jQ_Swing).multiply(_jQ_Twist).normalize();
-        _jQ_TargetB.copy(_jQ_A).multiply(_jQ_RelClamped);
-        _jQ_InvB.copy(_jQ_B).invert();
-        _jQ_Err.copy(_jQ_TargetB).multiply(_jQ_InvB);
-        if (_jQ_Err.w < 0) _jQ_Err.set(-_jQ_Err.x, -_jQ_Err.y, -_jQ_Err.z, -_jQ_Err.w);
-
-        const errAngle = 2 * Math.acos(Math.min(1, _jQ_Err.w));
-        if (!Number.isFinite(errAngle) || errAngle <= 0.03) continue;
-        if (errAngle > MAX_JOINT_CORRECTION_RAD) {
-          logSanityRefusal('ragdoll-joints', 'Refused extreme angular joint limit correction', {
-            instanceId: inst.instanceId,
-            modelId: inst.modelId,
-            joint: `${jl.partA}->${jl.partB}`,
-            correctionDegrees: Number((errAngle * 180 / Math.PI).toFixed(1)),
-          });
-          continue;
-        }
-        if (errAngle > 0.15) {
-          const now = Date.now();
-          const previous = _lastJointCorrectionLogAt.get(inst.instanceId) ?? 0;
-          if (now - previous > 5000) {
-            _lastJointCorrectionLogAt.set(inst.instanceId, now);
-            logDiagnostic('warning', 'ragdoll-joints', 'Angular joint limit correction applied', {
-              instanceId: inst.instanceId,
-              modelId: inst.modelId,
-              joint: `${jl.partA}->${jl.partB}`,
-              correctionDegrees: Number((errAngle * 180 / Math.PI).toFixed(1)),
-              grabbedParent: aGrab,
-              grabbedChild: bGrab,
-              parentKinematic: aPin,
-              childKinematic: bPin,
-            });
-          }
-        }
-
-        const sinHalf = Math.sqrt(Math.max(1e-10, 1 - _jQ_Err.w * _jQ_Err.w));
-        _jAxis.set(_jQ_Err.x / sinHalf, _jQ_Err.y / sinHalf, _jQ_Err.z / sinHalf);
-        if (_jAxis.lengthSq() < 1e-10) continue;
-        _jAxis.normalize();
-
-        // 1) Pure soft viscous wall stop when resting on the floor; NEVER inject pullW bounce or position shifts on stationary limbs!
-        const relWx = bodyB.angularVelocity.x - bodyA.angularVelocity.x;
-        const relWy = bodyB.angularVelocity.y - bodyA.angularVelocity.y;
-        const relWz = bodyB.angularVelocity.z - bodyA.angularVelocity.z;
-        const comp = relWx * _jAxis.x + relWy * _jAxis.y + relWz * _jAxis.z;
-        const isActivelyMoving =
-          aGrab ||
-          bGrab ||
-          aSpeedSq > 0.08 ||
-          bSpeedSq > 0.08 ||
-          Math.abs(comp) > 0.20;
-        if (!isActivelyMoving && comp >= -0.01) continue;
-
-        let deltaW = 0;
-        if (comp < 0) {
-          deltaW += -comp * 0.96;
-        }
-        if (isActivelyMoving && errAngle > 0.05) {
-          // Return the joint using motion it already has. A pull that adds speed keeps the
-          // joint "actively moving", which triggers the next pull, so a limb wedged against
-          // furniture or the floor would never come to rest.
-          const pullW = Math.min(
-            2.8,
-            (errAngle - 0.05) * 5.0,
-            Math.hypot(relWx, relWy, relWz)
-          );
-          if (comp < pullW) {
-            deltaW += (pullW - Math.max(0, comp)) * 0.38;
-          }
-        }
-        if (deltaW > 0.001) {
-          if (!bPin && !bSleep && wB > 0) {
-            bodyB.angularVelocity.x += _jAxis.x * deltaW * wB;
-            bodyB.angularVelocity.y += _jAxis.y * deltaW * wB;
-            bodyB.angularVelocity.z += _jAxis.z * deltaW * wB;
-          }
-          if (!aPin && !aSleep && wA > 0) {
-            bodyA.angularVelocity.x -= _jAxis.x * deltaW * wA;
-            bodyA.angularVelocity.y -= _jAxis.y * deltaW * wA;
-            bodyA.angularVelocity.z -= _jAxis.z * deltaW * wA;
-          }
-        }
-
-        // 2) On final pass, soft pivot-anchored orientation clamp ONLY while falling/moving/grabbed (never teleports resting ragdolls)
-        if (iter === 2 && isActivelyMoving && errAngle > 0.12) {
-          const projFrac = Math.min(0.10, (errAngle - 0.12) * 0.14);
-          // Compute current world pivot point (exact joint socket)
-          _jVec.copy(jl.pivotA).multiplyScalar(sScale).applyQuaternion(_jQ_A);
-          _jPivotW.set(bodyA.position.x + _jVec.x, bodyA.position.y + _jVec.y, bodyA.position.z + _jVec.z);
-
-          if (!bPin && !bSleep && wB > 0) {
-            const angB = projFrac * errAngle * wB;
-            _jParentQuat.setFromAxisAngle(_jAxis, angB).multiply(_jQ_B).normalize();
-            bodyB.quaternion.set(_jParentQuat.x, _jParentQuat.y, _jParentQuat.z, _jParentQuat.w);
-            _jVec.copy(jl.pivotB).multiplyScalar(sScale).applyQuaternion(_jParentQuat);
-            bodyB.position.set(
-              _jPivotW.x - _jVec.x,
-              Math.max((inst.baseBodyShapes[jl.partB]?.radius ?? 0.035) * sScale * 0.90, _jPivotW.y - _jVec.y),
-              _jPivotW.z - _jVec.z
-            );
-          }
-          if (!aPin && !aSleep && wA > 0) {
-            const angA = -projFrac * errAngle * wA;
-            _jParentQuat.setFromAxisAngle(_jAxis, angA).multiply(_jQ_A).normalize();
-            bodyA.quaternion.set(_jParentQuat.x, _jParentQuat.y, _jParentQuat.z, _jParentQuat.w);
-            _jVec.copy(jl.pivotA).multiplyScalar(sScale).applyQuaternion(_jParentQuat);
-            bodyA.position.set(
-              _jPivotW.x - _jVec.x,
-              Math.max((inst.baseBodyShapes[jl.partA]?.radius ?? 0.04) * sScale * 0.90, _jPivotW.y - _jVec.y),
-              _jPivotW.z - _jVec.z
-            );
-          }
-        }
-      }
-    }
   }
 
   private stepUnityTransformConstraints(inst: PhysicsCharacterInstance): void {
@@ -4993,7 +5040,8 @@ export class SanctuaryPhysicsWorld {
 
   private clampDirToJointLimit(
     inst: PhysicsCharacterInstance,
-    jointPartB: RagdollPartKey,    parentQuat: THREE.Quaternion,
+    jointPartB: RagdollPartKey,
+    parentQuat: THREE.Quaternion,
     rawDirLocal: THREE.Vector3
   ): void {
     const jl = inst.jointLimits.find((j) => j.partB === jointPartB);
@@ -5992,7 +6040,8 @@ export class SanctuaryPhysicsWorld {
     }
 
     const surfaceY = this.getSurfaceHeightUnder(pelvis.position.x, pelvis.position.y, pelvis.position.z);
-    const targetLandY = surfaceY + minOffset;    if (inst.poseDropping && !holdingRoot) {
+    const targetLandY = surfaceY + minOffset;
+    if (inst.poseDropping && !holdingRoot) {
       inst.poseDropVelY = Math.max(-7.5, inst.poseDropVelY - 9.81 * delta);
       pelvis.position.y += inst.poseDropVelY * delta;
       if (pelvis.position.y <= targetLandY) {
@@ -6218,13 +6267,10 @@ export class SanctuaryPhysicsWorld {
       }
     });
 
-    // Enforce joint angular stops inside Cannon preStep (after solver.solve, before integrate) on every substep
-    this.activeStepInsts = instances;
-    try {
-      this.world.step(1 / 60, delta, 3);
-    } finally {
-      this.activeStepInsts = [];
-    }
+    // Joint limits and scanned-surface supports are solver constraints, so contacts, joints and
+    // limits are solved together. Nothing may rewrite velocities between solving and integrating.
+    for (let i = 0; i < instances.length; i++) this.refreshScannedSupports(instances[i]);
+    this.world.step(1 / 60, delta, 3);
 
     const secondaryFrame = this.secondaryMotion.nextFrame();
     const rankedSecondary = rankCharactersByDistance(
@@ -6283,7 +6329,8 @@ export class SanctuaryPhysicsWorld {
         // Keep all ragdoll bodies inside room boundary (passthrough allows full physical room range)
         for (let p = 0; p < ALL_PART_KEYS.length; p++) {
           const b = inst.bodies[ALL_PART_KEYS[p]];
-          if (this.clampHorizontalInPlace(b.position, 0.14 * inst.scale, this.currentTheme)) {
+          if (b.sleepState === CANNON.Body.SLEEPING) continue;
+          if (this.clampPartToRoom(inst, ALL_PART_KEYS[p])) {
             b.velocity.x *= 0.15;
             b.velocity.z *= 0.15;
           }
@@ -6353,6 +6400,18 @@ export class SanctuaryPhysicsWorld {
         }
         if (inst.bones.neck && inst.restNeckLocalQuat) {
           inst.bones.neck.quaternion.copy(inst.restNeckLocalQuat);
+          if (inst.restNeckWorldQuat && inst.bones.neck.parent) {
+            // No body drives the neck. Give it part of the head's turn, as real necks have, so
+            // the whole bend is not folded into the seam directly under the head.
+            const torsoQ = inst.bodies.torso.quaternion;
+            const headQ = inst.bodies.head.quaternion;
+            _tmpQuat.set(torsoQ.x, torsoQ.y, torsoQ.z, torsoQ.w);
+            _tmpDeltaQuat.set(headQ.x, headQ.y, headQ.z, headQ.w);
+            _tmpQuat.slerp(_tmpDeltaQuat, 0.4).multiply(inst.restNeckWorldQuat);
+            inst.bones.neck.parent.getWorldQuaternion(_tmpParentWorldQ);
+            _tmpQuat.premultiply(_tmpParentWorldQ.invert());
+            if (isFiniteQuaternion(_tmpQuat)) inst.bones.neck.quaternion.copy(_tmpQuat);
+          }
           inst.bones.neck.updateMatrixWorld(true);
         }
         driveBone('head', inst.bones.head, true);
@@ -6991,7 +7050,8 @@ export class SanctuaryPhysicsWorld {
           } else if (inst.mode === 'all_fours') {
             _tmpTargetDir
               .copy(inst.avatarForward)
-              .multiplyScalar(-0.97)              .addScaledVector(THREE.Object3D.DEFAULT_UP, -0.14)
+              .multiplyScalar(-0.97)
+              .addScaledVector(THREE.Object3D.DEFAULT_UP, -0.14)
               .addScaledVector(inst.avatarRight, side * 0.05)
               .normalize();
           } else if (inst.mode === 'recline') {
@@ -7224,11 +7284,13 @@ export class SanctuaryPhysicsWorld {
         const pelvisPos = inst.bodies.pelvis.position;
         const pelvisHeight =
           pelvisPos.y - this.getSurfaceHeightUnder(pelvisPos.x, pelvisPos.y, pelvisPos.z);
+        if (holdingThisSleep || elapsed <= inst.pushWakeUntil) inst.collapseStallTime = 0;
         const stillCollapsing =
+          inst.collapseStallTime < MAX_COLLAPSE_STALL &&
           !holdingThisSleep &&
           !inst.grabbedBy &&
           inst.pinnedParts.size === 0 &&
-          pelvisHeight > inst.pelvisOffsetFromFloor * 0.5 * inst.scale;
+          pelvisHeight > inst.pelvisOffsetFromFloor * COLLAPSED_PELVIS_HEIGHT * inst.scale;
 
         for (let p = 0; p < ALL_PART_KEYS.length; p++) {
           const pk = ALL_PART_KEYS[p];
@@ -7278,12 +7340,25 @@ export class SanctuaryPhysicsWorld {
             }
             // Keep ragdoll parts inside room bounds and support every sphere in the
             // capsule against the actual floor/furniture surface, not just y=0.
-            this.clampHorizontalInPlace(b.position, 0.14 * inst.scale, this.currentTheme);
-            this.clampRagdollBodyToSurface(inst, pk, b);
+            // A sleeping part has settled, so its position is final until something wakes it.
+            if (b.sleepState !== CANNON.Body.SLEEPING) {
+              this.clampPartToRoom(inst, pk);
+              this.clampRagdollBodyToSurface(inst, pk, b);
+            }
           }
         }
 
-        if (stillCollapsing) inst.sleepCalmAccum = 0;
+        if (stillCollapsing) {
+          inst.sleepCalmAccum = 0;
+          // Draped over furniture the pelvis can stay high for good. If the released legs do
+          // not bring the body down, it is lying on something and may rest there.
+          if (maxSpeedSq < 0.02) {
+            inst.collapseStallTime += Math.min(delta, 0.05);
+            this.releaseLegs(inst);
+          } else if (maxSpeedSq > 0.25) {
+            inst.collapseStallTime = 0;
+          }
+        }
         if (!stillCollapsing && !holdingThisSleep && elapsed > inst.pushWakeUntil && !allAlreadySleeping) {
           const dtClamp = Math.min(delta, 0.05);
           if (maxSpeedSq < 0.06 && maxAngSq < 0.22 && maxAbsVy < 0.12) {
@@ -7990,7 +8065,8 @@ function extractMappedBones(root: THREE.Group, vrm: VRM | null): MappedBones {
     if (/^(?:spine|upperbody)$/.test(label) || /spine/.test(label)) mappedRoleNames.add('spine');
     if (/^(?:chest|upperchest)$/.test(label) || /chest/.test(label)) mappedRoleNames.add('chest');
     if (/^neck$/.test(label)) mappedRoleNames.add('neck');
-    if (/^head$/.test(label)) mappedRoleNames.add('head');    if (!side) continue;
+    if (/^head$/.test(label)) mappedRoleNames.add('head');
+    if (!side) continue;
     if (/^(?:shoulder|clavicle)$/.test(label)) mappedRoleNames.add(side + 'Shoulder');
     if (/^(?:upperarm|arm)$/.test(label) || /upperarm$/.test(label)) mappedRoleNames.add(side + 'UpperArm');
     if (/^(?:lowerarm|forearm|elbow)$/.test(label)) mappedRoleNames.add(side + 'LowerArm');
