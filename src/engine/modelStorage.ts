@@ -3484,10 +3484,12 @@ function restorePairedBodyGeometry(body: THREE.SkinnedMesh): void {
 function applyPairedBodyMaskForRoot(root: THREE.Group): void {
   root.updateMatrixWorld(true);
   const bodies: THREE.SkinnedMesh[] = [];
+  const pairedCutBodies: THREE.SkinnedMesh[] = [];
   const garments: THREE.SkinnedMesh[] = [];
   root.traverse((obj) => {
     if (!(obj instanceof THREE.SkinnedMesh)) return;
-    if (isPairedClothingMesh(obj)) garments.push(obj);
+    if (obj.userData.__sanctuaryPairedCutBody) pairedCutBodies.push(obj);
+    else if (isPairedClothingMesh(obj)) garments.push(obj);
     else if (/^Body_\\(merged\\)$/i.test(obj.name) ||
       /Body_00_.*SKIN/i.test((Array.isArray(obj.material) ? obj.material : [obj.material]).map((m) => m?.name ?? '').join(' '))) {
       bodies.push(obj);
@@ -3495,6 +3497,26 @@ function applyPairedBodyMaskForRoot(root: THREE.Group): void {
   });
 
   const visibleGarments = garments.filter((garment) => isHierarchyVisible(garment, root));
+
+  // When the secondary VRoid export contains its own pre-cut skin body, use
+  // that exact body while any paired garment is visible. This preserves the
+  // creator-authored garment cutouts instead of trying to reconstruct them.
+  if (pairedCutBodies.length > 0) {
+    const clothingIsActive = visibleGarments.length > 0;
+    for (const body of bodies) {
+      if (body.userData.__sanctuaryOriginalPairedBodyVisible === undefined) {
+        body.userData.__sanctuaryOriginalPairedBodyVisible = body.visible;
+      }
+      body.visible = Boolean(body.userData.__sanctuaryOriginalPairedBodyVisible) && !clothingIsActive;
+    }
+    for (const body of pairedCutBodies) {
+      if (body.userData.__sanctuaryOriginalPairedCutBodyVisible === undefined) {
+        body.userData.__sanctuaryOriginalPairedCutBodyVisible = body.visible;
+      }
+      body.visible = Boolean(body.userData.__sanctuaryOriginalPairedCutBodyVisible) && clothingIsActive;
+    }
+  }
+
   const visibleShoes = visibleGarments.some((garment) =>
     /shoe|boot|sneaker|heel|sandal|footwear|靴/i.test(
       `${garment.name} ${(Array.isArray(garment.material) ? garment.material : [garment.material]).map((m) => m?.name ?? '').join(' ')}`
@@ -4257,12 +4279,21 @@ function attachExtraModelToPrimary(
           );
         });
 
-      // A paired clothing VRM is not a second body candidate. Keep only
-      // meshes positively identified as garments/accessories; do not let
-      // anatomical overlap heuristics discard clothes that sit over the body.
-      const discardFromClothingSource = preserveWearablesOnly && !isWearableMesh;
+      // Keep the skin renderer from the clothing export as an exact cutout
+      // reference. VRoid has already removed the body polygons beneath its
+      // garments, so swapping this renderer in/out is more faithful than
+      // attempting to infer the cut from garment proximity.
+      const isPrecutSkinBody =
+        preserveWearablesOnly &&
+        !isWearableMesh &&
+        /body/i.test(mName) &&
+        materialNames.some((name) => /(?:^|[_\\s])SKIN(?:[_\\s)]|$)/i.test(name));
+      if (isPrecutSkinBody) obj.userData.__sanctuaryPairedCutBody = true;
+
+      // A paired clothing VRM contributes wearables plus its creator-cut skin.
+      const discardFromClothingSource = preserveWearablesOnly && !isWearableMesh && !isPrecutSkinBody;
       if (preserveWearablesOnly && isWearableMesh) obj.userData.__sanctuaryClothingAttachment = true;
-      if (isExactNamedMeshDuplicate || isOverlappingAnatomicalDuplicate && !preserveWearablesOnly || discardFromClothingSource) {
+      if (!isPrecutSkinBody && (isExactNamedMeshDuplicate || isOverlappingAnatomicalDuplicate && !preserveWearablesOnly || discardFromClothingSource)) {
         duplicateMeshCount++;
         duplicateMeshSet.add(obj);
         if (isOverlappingAnatomicalDuplicate && !isExactNamedMeshDuplicate) {
@@ -5909,6 +5940,7 @@ export async function loadAvatarFromRecord(
   // Final unified non-overlap pass: guarantee only ONE winning outfit/hair layer stays visible on top while keeping conflicting outfits toggleable!
   resolveOverlappingMergedLayers(innerRoot, activeSet, hiddenSet, vrcDefaultOffSet);
   buildPairedBodyMasks(innerRoot);
+  applyPairedBodyMaskForRoot(innerRoot);
 
   for (const { ctrl, resolvedTargets } of pendingVrcControls) {
     let initVal = ctrl.defaultValue;
