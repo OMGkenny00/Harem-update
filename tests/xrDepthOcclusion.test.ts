@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {
+  applyDepthOcclusionPreference,
   buildXrSessionInit,
   hardenDepthOcclusionMesh,
   requestXrSessionWithDepthFallback,
@@ -27,6 +28,11 @@ assert.equal(hardened.colorWrite, false, 'depth mesh must not paint over passthr
 assert.equal(hardened.depthWrite, true, 'depth mesh must write real-world depth');
 assert.equal(mesh.userData.__sanctuaryDepthOccluder, true);
 assert.equal(hardenDepthOcclusionMesh(null), false);
+assert.equal(applyDepthOcclusionPreference(mesh, false), true);
+assert.equal(mesh.visible, false, 'A/B toggle must hide the occlusion mesh');
+assert.equal(applyDepthOcclusionPreference(mesh, true), true);
+assert.equal(mesh.visible, true, 're-enabling occlusion must restore the depth mesh');
+assert.equal((mesh.material as THREE.ShaderMaterial).colorWrite, false);
 
 assert.equal(
   sessionHasDepthSensing({ enabledFeatures: ['depth-sensing', 'local-floor'] } as unknown as XRSession),

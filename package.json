@@ -21,7 +21,10 @@
     "test:grounding": "tsx tests/sceneMeshGrounding.test.ts",
     "test:scale": "tsx tests/sandboxScale.test.ts",
     "test:grab": "tsx tests/grabFollow.test.ts",
-    "test": "npm run test:vrcfury && npm run test:rig && npm run test:selection && npm run test:report && npm run test:fbx && npm run test:fbx-loader && tsx tests/diagnosticsFrameTiming.test.ts && npm run test:paired-mask && npm run test:scene && npm run test:depth && npm run test:grounding && npm run test:scale && npm run test:grab"
+    "test:vr-panel": "tsx tests/vrPanelState.test.ts",
+    "test:presence": "tsx tests/presence.test.ts",
+    "test:multi-mask": "tsx tests/multiCharacterMask.test.ts",
+    "test": "npm run test:vrcfury && npm run test:rig && npm run test:selection && npm run test:report && npm run test:fbx && npm run test:fbx-loader && tsx tests/diagnosticsFrameTiming.test.ts && npm run test:paired-mask && npm run test:scene && npm run test:depth && npm run test:grounding && npm run test:scale && npm run test:grab && npm run test:vr-panel && npm run test:presence && npm run test:multi-mask"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

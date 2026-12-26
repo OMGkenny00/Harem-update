@@ -41,6 +41,15 @@ import {
   usesDynamicRagdoll,
 } from './sandboxFeatures';
 import {
+  closedEyeWeight,
+  idleBreathSignal,
+  presencePhaseOffset,
+  presenceProfileForMode,
+  shouldApplyIdleBreathing,
+  stepBlinkCycle,
+  stepFacialSleepWeight,
+} from './presence';
+import {
   choosePreferredSurface,
   createRaycastMesh,
   disposeRaycastMesh,
@@ -370,6 +379,7 @@ export interface PhysicsCharacterInstance {
   blinkVal: number;
   blinkClosing: boolean;
   doubleBlinkQueued: boolean;
+  sleepEyeWeight: number;
   grabReaction: number;
   saccadeTargetYaw: number;
   saccadeTargetPitch: number;
@@ -567,6 +577,30 @@ function closestPointOnSegment(
     )
   );
   return out.set(a.x + abx * t, a.y + aby * t, a.z + abz * t);
+}
+
+function captureAuthoredBoneScale(
+  root: THREE.Object3D,
+  bone: THREE.Object3D | null,
+  key: string
+): THREE.Vector3 | null {
+  if (!bone) return null;
+  const stored = root.userData[key] as THREE.Vector3 | undefined;
+  if (stored) {
+    bone.scale.copy(stored);
+    return stored.clone();
+  }
+  const authored = bone.scale.clone();
+  root.userData[key] = authored.clone();
+  return authored;
+}
+
+function restoreAuthoredBoneScale(
+  bone: THREE.Object3D | null,
+  restScale: THREE.Vector3 | null
+): void {
+  if (!bone || !restScale) return;
+  bone.scale.copy(restScale);
 }
 
 export class SanctuaryPhysicsWorld {
@@ -2857,8 +2891,8 @@ export class SanctuaryPhysicsWorld {
       mode: 'sleep',
       scale: 1.0,
       chestScale: 1.0,
-      restChestScale: bones.chest ? bones.chest.scale.clone() : null,
-      restUpperChestScale: bones.upperChest ? bones.upperChest.scale.clone() : null,
+      restChestScale: captureAuthoredBoneScale(visualRoot, bones.chest, '__sanctuaryRestChestScale'),
+      restUpperChestScale: captureAuthoredBoneScale(visualRoot, bones.upperChest, '__sanctuaryRestUpperChestScale'),
       vrm: asset.vrm,
       visualRoot,
       colliderProxyGroup,
@@ -2933,6 +2967,7 @@ export class SanctuaryPhysicsWorld {
       blinkVal: 0,
       blinkClosing: false,
       doubleBlinkQueued: false,
+      sleepEyeWeight: 1,
       grabReaction: 0,
       saccadeTargetYaw: 0,
       saccadeTargetPitch: 0,
@@ -3069,6 +3104,9 @@ export class SanctuaryPhysicsWorld {
       })),
       colliderRadii: Object.fromEntries(ALL_PART_KEYS.map((key) => [key, inst.baseBodyShapes[key].radius])),
     });
+    this.applyChestScale(inst);
+    inst.sleepEyeWeight = isFacialSleepMode(inst.mode) ? 1 : 0;
+    inst.lookAtPlayer = shouldLookAtPlayerByDefault(inst.mode);
     return inst;
   }
 
@@ -3440,6 +3478,13 @@ export class SanctuaryPhysicsWorld {
       this.clampHorizontalInPlace(pelvis.position, 0.24 * inst.scale, this.currentTheme);
       inst.lookAtPlayer = shouldLookAtPlayerByDefault(mode) || mode === 'awake';
     }
+    inst.blinkClosing = false;
+    if (isFacialSleepMode(mode)) {
+      inst.lookAtPlayer = false;
+    }
+    this.applyChestScale(inst);
+    this.reanchorClothBones(inst, true);
+    refreshAvatarSkeletons(inst.visualRoot);
   }
 
   public rotateCharacter(
@@ -3675,6 +3720,7 @@ export class SanctuaryPhysicsWorld {
     }
     this.reanchorClothBones(inst, true);
     this.applyChestScale(inst);
+    refreshAvatarSkeletons(inst.visualRoot);
   }
 
   public setCharacterChestScale(
@@ -4190,6 +4236,9 @@ export class SanctuaryPhysicsWorld {
           bone.quaternion.copy(restW);
         }
       });
+      restoreAuthoredBoneScale(inst.bones.chest, inst.restChestScale);
+      restoreAuthoredBoneScale(inst.bones.upperChest, inst.restUpperChestScale);
+      inst.visualRoot.scale.setScalar(1);
       inst.visualRoot.updateMatrixWorld(true);
       releasePooledAvatarAsset(inst.modelId, inst.visualRoot);
     } else {
@@ -5988,6 +6037,7 @@ export class SanctuaryPhysicsWorld {
           inst.bones.rightFoot.updateMatrixWorld(true);
         }
 
+        this.applyIdleBreathingOverlay(inst, elapsed);
         if (inst.clothBones.length > 0) {
           inst.visualRoot.updateMatrixWorld(true);
         }
@@ -6202,8 +6252,11 @@ export class SanctuaryPhysicsWorld {
           return true;
         };
 
-        const breath = Math.sin(elapsed * 1.25 + i * 1.1);
-        const sway = Math.sin(elapsed * 0.55 + i * 0.6);
+        const poseBreathing = shouldApplyIdleBreathing(this.grabbedPartsFor(inst));
+        const breath = poseBreathing
+          ? idleBreathSignal(elapsed, presencePhaseOffset(inst.instanceId), presenceProfileForMode(inst.mode))
+          : 0;
+        const sway = poseBreathing ? Math.sin(elapsed * 0.55 + i * 0.6) : 0;
 
         if (inst.thrustEnabled && !pelvisPinned) {
           const pelvicPitchAmp =
@@ -6715,7 +6768,8 @@ export class SanctuaryPhysicsWorld {
       const isGrabbingThisHead = Array.from(this.activeGrabs.values()).some(
         (g) => g.instance === inst && g.partKey === 'head'
       );
-      if (!isFacialSleepMode(inst.mode) && inst.lookAtPlayer && playerHeadPos && inst.bones.head && !isGrabbingThisHead) {
+      const presence = presenceProfileForMode(inst.mode);
+      if (presence.gazeAllowed && inst.lookAtPlayer && playerHeadPos && inst.bones.head && !isGrabbingThisHead) {
         inst.visualRoot.updateMatrixWorld(true);
         const headBone = inst.bones.head;
         const torsoNode = inst.bones.chest ?? inst.bones.spine ?? inst.bones.hips;
@@ -7306,38 +7360,66 @@ export class SanctuaryPhysicsWorld {
     }
   }
 
+  private grabbedPartsFor(inst: PhysicsCharacterInstance): string[] {
+    const parts: string[] = [];
+    this.activeGrabs.forEach((grab) => {
+      if (grab.instance === inst) parts.push(grab.partKey);
+    });
+    return parts;
+  }
+
+  private applyIdleBreathingOverlay(
+    inst: PhysicsCharacterInstance,
+    elapsed: number
+  ): void {
+    const profile = presenceProfileForMode(inst.mode);
+    if (!profile.breathingEnabled) return;
+    if (!shouldApplyIdleBreathing(this.grabbedPartsFor(inst))) return;
+    const breath = idleBreathSignal(elapsed, presencePhaseOffset(inst.instanceId), profile);
+    const chest = inst.bones.chest ?? inst.bones.spine;
+    if (!chest) return;
+    _tmpAxis.copy(inst.avatarRight);
+    _tmpQuat.setFromAxisAngle(_tmpAxis, breath * 0.01);
+    chest.quaternion.multiply(_tmpQuat);
+    chest.updateMatrixWorld(true);
+    if (inst.bones.upperChest && inst.bones.upperChest !== chest) {
+      inst.bones.upperChest.updateMatrixWorld(true);
+    }
+  }
+
   private stepLifelikeExpressions(
     inst: PhysicsCharacterInstance,
     delta: number,
     elapsed: number
   ): void {
     const life = inst.life;
-    const isSleeping = isFacialSleepMode(inst.mode);
+    const profile = presenceProfileForMode(inst.mode);
+    const isSleeping = profile.facialSleep;
     inst.grabReaction = isSleeping ? 0 : Math.max(0, inst.grabReaction - delta * 0.85);
+    inst.sleepEyeWeight = stepFacialSleepWeight(inst.sleepEyeWeight, isSleeping, delta);
 
     if (inst.nextBlinkAt < 0) {
       inst.nextBlinkAt = elapsed + 1.4 + Math.random() * 2.2;
     }
 
-    // "sleep" is Sanctuary's passive ragdoll physics mode, not a facial
-    // sleep state. Keep the eyes open and use the same natural blink cycle in
-    // every physics mode; otherwise every newly spawned ragdoll closes its eyes.
-    if (inst.blinkClosing) {
-      inst.blinkVal = Math.min(0.95, inst.blinkVal + delta * 14);
-      if (inst.blinkVal >= 0.94) {
-        inst.blinkClosing = false;
-        inst.nextBlinkAt =
-          elapsed + (inst.doubleBlinkQueued ? 0.14 : 2.8 + Math.random() * 3.2);
-        inst.doubleBlinkQueued = !inst.doubleBlinkQueued && Math.random() < 0.2;
-      }
-    } else if (elapsed >= inst.nextBlinkAt) {
-      inst.blinkClosing = true;
-    } else if (inst.blinkVal > 0) {
-      inst.blinkVal = Math.max(0, inst.blinkVal - delta * 9);
-    }
+    const blink = stepBlinkCycle(
+      {
+        blinkVal: inst.blinkVal,
+        blinkClosing: inst.blinkClosing,
+        nextBlinkAt: inst.nextBlinkAt,
+        doubleBlinkQueued: inst.doubleBlinkQueued,
+      },
+      elapsed,
+      delta,
+      profile.blinkEnabled && inst.sleepEyeWeight < 0.35
+    );
+    inst.blinkVal = blink.blinkVal;
+    inst.blinkClosing = blink.blinkClosing;
+    inst.nextBlinkAt = blink.nextBlinkAt;
+    inst.doubleBlinkQueued = blink.doubleBlinkQueued;
 
     // Eye saccades only when awake & not looking at player; centered still when sleeping
-    if (isSleeping || inst.lookAtPlayer) {
+    if (isSleeping || inst.lookAtPlayer || inst.sleepEyeWeight > 0.4) {
       inst.saccadeTargetYaw = 0;
       inst.saccadeTargetPitch = 0;
     } else if (elapsed >= inst.nextSaccadeAt) {
@@ -7346,7 +7428,7 @@ export class SanctuaryPhysicsWorld {
       inst.saccadeTargetPitch = (Math.random() - 0.5) * 0.06;
     }
     if (inst.bones.leftEye && life.restLeftEyeQ) {
-      if (isSleeping) {
+      if (isSleeping || inst.sleepEyeWeight > 0.55) {
         inst.bones.leftEye.quaternion.copy(life.restLeftEyeQ);
       } else {
         _tmpEuler.set(inst.saccadeTargetPitch, inst.saccadeTargetYaw, 0);
@@ -7355,7 +7437,7 @@ export class SanctuaryPhysicsWorld {
       }
     }
     if (inst.bones.rightEye && life.restRightEyeQ) {
-      if (isSleeping) {
+      if (isSleeping || inst.sleepEyeWeight > 0.55) {
         inst.bones.rightEye.quaternion.copy(life.restRightEyeQ);
       } else {
         _tmpEuler.set(inst.saccadeTargetPitch, inst.saccadeTargetYaw, 0);
@@ -7396,20 +7478,20 @@ export class SanctuaryPhysicsWorld {
     };
 
     // Use strictly the single non-overlapping blink closed state (never stack sleepy/smile/relaxed on closed eyelids)
-    const blinkCombined = inst.blinkVal;
+    const blinkCombined = closedEyeWeight(inst.sleepEyeWeight, inst.blinkVal);
     applyChannel(life.blink, blinkCombined);
 
     if (!hasManualMoodOverride) {
-      if (isSleeping) {
+      const openFactor = Math.max(0, 1 - blinkCombined * 0.95);
+      if (isSleeping || inst.sleepEyeWeight > 0.45) {
         applyChannel(life.smile, 0);
-        applyChannel(life.relaxed, 0);
+        applyChannel(life.relaxed, profile.relaxedWeight * inst.sleepEyeWeight);
         applyChannel(life.blush, 0);
         applyChannel(life.surprised, 0);
-        applyChannel(life.sleepy, 0);
+        applyChannel(life.sleepy, 0.18 * inst.sleepEyeWeight);
       } else {
-        const openFactor = Math.max(0, 1 - blinkCombined * 0.95);
         const smilePulse = (0.12 + Math.max(0, Math.sin(elapsed * 0.42)) * 0.14) * openFactor;
-        const relaxPulse = (0.14 + Math.max(0, Math.cos(elapsed * 0.35)) * 0.12) * openFactor;
+        const relaxPulse = (profile.relaxedWeight + Math.max(0, Math.cos(elapsed * 0.35)) * 0.12) * openFactor;
         const blushW = inst.grabReaction * 0.38;
         const surpW =
           inst.grabReaction > 0.55

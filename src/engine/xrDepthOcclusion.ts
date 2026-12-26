@@ -85,6 +85,20 @@ export function hardenDepthOcclusionMesh(mesh: THREE.Mesh | null | undefined): b
   return true;
 }
 
+/** Apply the in-session A/B preference without rebuilding the XR session. */
+export function applyDepthOcclusionPreference(
+  mesh: THREE.Mesh | null | undefined,
+  enabled: boolean
+): boolean {
+  if (!mesh) return false;
+  if (!enabled) {
+    mesh.visible = false;
+    mesh.userData.__sanctuaryDepthOccluder = true;
+    return true;
+  }
+  return hardenDepthOcclusionMesh(mesh);
+}
+
 export function sessionHasDepthSensing(session: XRSession | null | undefined): boolean {
   const features = (session as XRSession & { enabledFeatures?: readonly string[] } | null)
     ?.enabledFeatures;
