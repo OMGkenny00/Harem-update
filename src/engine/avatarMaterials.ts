@@ -1,8 +1,7 @@
 import * as THREE from 'three';
 
 const CLOTHING_OR_SHOE =
-  /cloth|shoe|boot|sock|stocking|tops?|bottoms?|skirt|dress|outfit|wear|靴|服/i;
-const SHEER_OR_CUTOUT = /lace|sheer|stocking|tights|veil|glass|lens/i;
+  /cloth|shoe|boot|sock|stocking|gloves?|mittens?|tops?|bottoms?|skirt|dress|outfit|wear|靴|服/i;
 
 function materialList(obj: THREE.Object3D): THREE.Material[] {
   const mesh = obj as THREE.Mesh;
@@ -10,52 +9,40 @@ function materialList(obj: THREE.Object3D): THREE.Material[] {
   return Array.isArray(mesh.material) ? mesh.material : [mesh.material];
 }
 
-function colorLuma(color?: THREE.Color | null): number {
-  if (!color) return 1;
-  return color.r + color.g + color.b;
-}
-
 /**
- * Keep clothing and shoe materials visible after paired VRM assembly.
- * Missing maps, leftover vertex colours, or crushed shade values can render
- * garments as black even when the source textures are valid.
+ * Apply only safe base-colour texture corrections to paired avatar garments.
+ * Preserve the source material's alpha mode, opacity, side and colour tint:
+ * those settings carry intentional cutout, sheer and layered-clothing data.
  */
 export function sanitizeAvatarMaterials(root: THREE.Object3D): void {
   root.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh)) return;
-    const label = `${obj.name || ''} ${materialList(obj).map((material) => material.name || '').join(' ')}`;
+    const materials = materialList(obj);
+    const label = `${obj.name || ''} ${materials.map((material) => material.name || '').join(' ')}`;
     const isGarment = Boolean(obj.userData.__sanctuaryClothingAttachment) || CLOTHING_OR_SHOE.test(label);
-    for (const material of materialList(obj)) {
+    for (const material of materials) {
       if (!material) continue;
       const std = material as THREE.MeshStandardMaterial & {
-        isMToonMaterial?: boolean;
-        shadeColorFactor?: THREE.Color;
-        color?: THREE.Color;
-        map?: THREE.Texture | null;
         vertexColors?: boolean;
+        map?: THREE.Texture | null;
       };
 
-      if (std.vertexColors) std.vertexColors = false;
+      let changed = false;
+      // A material requesting vertex colours without a geometry colour
+      // attribute can shade the entire garment incorrectly (often black).
+      // Keep authored vertex colours whenever the geometry actually has them.
+      if (isGarment && std.vertexColors && !obj.geometry.getAttribute('color')) {
+        std.vertexColors = false;
+        changed = true;
+      }
 
-      if (std.map) {
+      // THREE treats base-colour maps as sRGB. Correcting this is safe and
+      // does not alter alpha, normal, mask or other data maps.
+      if (std.map && std.map.colorSpace !== THREE.SRGBColorSpace) {
         std.map.colorSpace = THREE.SRGBColorSpace;
         std.map.needsUpdate = true;
-        if (colorLuma(std.color) < 0.2) std.color?.setRGB(1, 1, 1);
       }
-
-      if (isGarment) {
-        if (!SHEER_OR_CUTOUT.test(label)) {
-          material.transparent = false;
-          material.depthWrite = true;
-          material.opacity = 1;
-        }
-        if (std.isMToonMaterial && std.shadeColorFactor && colorLuma(std.shadeColorFactor) < 0.12 && std.map) {
-          std.shadeColorFactor.setRGB(0.45, 0.42, 0.42);
-        }
-        material.side = THREE.DoubleSide;
-      }
-
-      material.needsUpdate = true;
+      if (changed) material.needsUpdate = true;
     }
   });
 }
