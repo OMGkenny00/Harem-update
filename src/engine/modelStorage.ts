@@ -3606,6 +3606,17 @@ function buildPairedBodyMasks(root: THREE.Group): void {
   });
   if (!bodyMeshes.length || !garmentMeshes.length) return;
 
+  // Surface matching uses SkinnedMesh.getVertexPosition(), which reads the
+  // skeleton's cached boneMatrices. Updating only Object3D world matrices is
+  // insufficient immediately after two VRMs have been rebound: those cached
+  // matrices can still describe the source VRM pose. Refresh every participating
+  // skeleton before sampling the base body, creator-cut reference and garments.
+  const maskMeshes = [...bodyMeshes, ...precutBodyMeshes, ...garmentMeshes];
+  for (const mesh of maskMeshes) {
+    mesh.updateMatrixWorld(true);
+    mesh.skeleton?.update();
+  }
+
   const cellSize = 0.025;
   const referenceDistance = 0.02;
   const garmentDistance = 0.075;
@@ -3698,6 +3709,19 @@ function buildPairedBodyMasks(root: THREE.Group): void {
   const garmentBuckets = new Map<THREE.SkinnedMesh, SurfaceBuckets>(
     garmentMeshes.map((garment) => [garment, buildSurfaceBuckets(garment)])
   );
+  logDiagnostic('info', 'model-fit', 'Paired VRoid mask surfaces sampled from refreshed skeleton poses', {
+    bodyMeshes: bodyMeshes.map((mesh) => ({ name: mesh.name, vertices: mesh.geometry.getAttribute('position')?.count ?? 0 })),
+    precutReferenceMeshes: precutBodyMeshes.map((mesh) => ({ name: mesh.name, vertices: mesh.geometry.getAttribute('position')?.count ?? 0 })),
+    garments: garmentMeshes.map((mesh) => ({
+      name: mesh.name,
+      materials: (Array.isArray(mesh.material) ? mesh.material : [mesh.material]).map((material) => material?.name ?? ''),
+      vertices: mesh.geometry.getAttribute('position')?.count ?? 0,
+    })),
+    referenceBucketCount: referenceBuckets.reduce((sum, buckets) => sum + buckets.size, 0),
+    garmentBucketCount: Array.from(garmentBuckets.values()).reduce((sum, buckets) => sum + buckets.size, 0),
+    referenceDistanceMeters: referenceDistance,
+    garmentAssignmentDistanceMeters: garmentDistance,
+  });
 
   for (const body of bodyMeshes) {
     body.userData.__sanctuaryPairedBodyMask = {
