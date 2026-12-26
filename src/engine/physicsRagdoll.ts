@@ -7370,8 +7370,12 @@ function extractMappedBones(root: THREE.Group, vrm: VRM | null): MappedBones {
     /twist|roll|helper/i
   );
   const chest = findUniqueBone(
-    /upper[._\s-]?chest|spine2|j_bip_c_chest|(?:\b胸\b)/i,
-    /twist|roll|helper|breast|boob|oppai|chest[._-]?[lr]/i
+    /(mixamorig:|j_bip_c_|bip\d+[._\s-]*)?(?:chest\b|胸)/i,
+    /upper|spine2|twist|roll|helper|breast|boob|oppai|chest[._-]?[lr]/i
+  );
+  const upperChest = findUniqueBone(
+    /(upper[._\s-]?chest|spine2|j_bip_c_upperchest)/i,
+    /twist|roll|helper|breast|boob|oppai/i
   );
   const spine = findUniqueBone(
     /(mixamorig:|j_bip_c_|bip\d+[._\s-]*)?(?:spine\b|上半身)/i,
@@ -7462,6 +7466,7 @@ function extractMappedBones(root: THREE.Group, vrm: VRM | null): MappedBones {
     hips,
     spine,
     chest,
+    upperChest,
     neck,
     head,
     leftEye,
