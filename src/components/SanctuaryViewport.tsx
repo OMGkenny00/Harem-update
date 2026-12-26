@@ -754,7 +754,7 @@ export const SanctuaryViewport = forwardRef<
           return 'unsupported';
         }
 
-        const sessionInit: XRSessionInit = {
+        const sessionInit = {
           optionalFeatures: [
             'bounded-floor',
             'local-floor',
@@ -763,7 +763,25 @@ export const SanctuaryViewport = forwardRef<
             'hand-tracking',
             'hit-test',
           ],
+        } as XRSessionInit & {
+          depthSensing?: {
+            usagePreference: string[];
+            dataFormatPreference: string[];
+          };
         };
+
+        // Depth sensing is optional so devices/browsers without the Quest
+        // Depth API continue to enter MR using the existing plane/mesh path.
+        if (mode === 'ar') {
+          sessionInit.optionalFeatures = [
+            ...(sessionInit.optionalFeatures ?? []),
+            'depth-sensing',
+          ];
+          sessionInit.depthSensing = {
+            usagePreference: ['gpu-optimized', 'cpu-optimized'],
+            dataFormatPreference: ['luminance-alpha', 'float32'],
+          };
+        }
 
         let session: XRSession;
         try {
@@ -778,6 +796,15 @@ export const SanctuaryViewport = forwardRef<
 
         eng.xrSession = session;
         eng.xrMode = mode;
+        const enabledXrFeatures = (session as XRSession & { enabledFeatures?: Iterable<string> }).enabledFeatures;
+        logDiagnostic('info', 'xr', 'XR session feature negotiation completed', {
+          mode,
+          depthSensingRequested: mode === 'ar',
+          depthSensingEnabled: enabledXrFeatures
+            ? Array.from(enabledXrFeatures).includes('depth-sensing')
+            : null,
+          enabledFeatures: enabledXrFeatures ? Array.from(enabledXrFeatures) : [],
+        });
         eng.cameraRig.position.set(0, 0, 0);
         eng.cameraRig.rotation.set(0, 0, 0);
 
