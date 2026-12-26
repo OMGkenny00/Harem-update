@@ -168,8 +168,9 @@ function setup() {
   assert.equal(clampCharacterScale(2), 1.4);
   assert.equal(clampChestScale(0.2), 0.7);
   assert.equal(usesDynamicRagdoll('sleep'), true);
-  assert.equal(usesDynamicRagdoll('motion_gravity'), true);
-  assert.equal(usesDynamicRagdoll('awake'), false);
+  assert.equal(usesDynamicRagdoll('awake'), true);
+  assert.equal(usesDynamicRagdoll('motion_gravity'), false);
+  assert.equal(usesDynamicRagdoll('motion_float'), false);
   assert.equal(isWaistOnlyGrabMode('motion_float'), true);
   assert.equal(shouldLookAtPlayerByDefault('awake'), true);
   assert.equal(shouldLookAtPlayerByDefault('sleep'), false);
