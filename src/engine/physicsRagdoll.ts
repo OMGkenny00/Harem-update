@@ -64,6 +64,22 @@ import {
   shouldReanchorClothTip,
   shouldResetClothRootVelocity,
 } from './grabFollow';
+import {
+  CachedSurfaceQuery,
+  classifyOcclusionMaterials,
+  classifySemanticSupport,
+  groundedSupportHeight,
+  placeContactShadowOnSurface,
+  stabilizeGroundDecal,
+} from './mrGrounding';
+import type { PlacementSurface } from './mrPlacement';
+import {
+  clampPhysicsDelta,
+  optimizeVrmForMr,
+  rankCharactersByDistance,
+  SecondaryMotionClock,
+  shouldUpdateSecondaryMotion,
+} from './mrRuntime';
 
 export const COLLISION_GROUP_ENV = 1;
 const PART_GROUP_BIT: Record<RagdollPartKey, number> = {
@@ -624,6 +640,10 @@ export class SanctuaryPhysicsWorld {
   private readonly xrRaycastMeshes: THREE.Mesh[] = [];
   private readonly xrShadowMat = new THREE.ShadowMaterial({ opacity: 0.34 });
   private contactShadowTex: THREE.CanvasTexture | null = null;
+  private readonly surfaceQuery = new CachedSurfaceQuery();
+  private xrCeilingY: number | null = null;
+  private mrDepthSensingActive = false;
+  private readonly secondaryMotion = new SecondaryMotionClock();
   private xrSyncTick = 0;
   private roomScalePolygon: { x: number; z: number }[] = [];
   private roomScaleCenter = new THREE.Vector3(0, 0, -0.5);
@@ -972,6 +992,8 @@ export class SanctuaryPhysicsWorld {
     this.xrGlobalMeshKey = null;
     this.xrGlobalMeshChanged = -1;
     this.xrRaycastMeshes.length = 0;
+    this.surfaceQuery.invalidate();
+    this.xrCeilingY = null;
 
     this.xrSyncTick = 0;
     this.roomScalePolygon = [];
@@ -1006,6 +1028,7 @@ export class SanctuaryPhysicsWorld {
     this.xrGlobalMesh = createRaycastMesh(mesh.vertices, mesh.indices, pose, 'global-mesh');
     this.xrGlobalMeshKey = mesh;
     this.xrGlobalMeshChanged = mesh.lastChangedTime;
+    this.surfaceQuery.invalidate();
   }
 
   private rebuildXrRaycastMeshes(): void {
@@ -1018,6 +1041,96 @@ export class SanctuaryPhysicsWorld {
 
   public getSceneRaycastMeshes(): THREE.Mesh[] {
     return this.xrRaycastMeshes;
+  }
+
+  public setMrDepthSensingActive(active: boolean): void {
+    this.mrDepthSensingActive = active;
+    stabilizeGroundDecal(this.xrShadowMat, active);
+  }
+
+  public hasXrRoomScan(): boolean {
+    return this.xrRaycastMeshes.length > 0 || this.xrPlaneBodies.size > 0;
+  }
+
+  public getXrCeilingY(): number | null {
+    return this.xrCeilingY;
+  }
+
+  public collectPlacementSurfaces(): PlacementSurface[] {
+    const surfaces: PlacementSurface[] = [
+      {
+        id: 'floor',
+        kind: 'floor',
+        x: 0,
+        y: 0,
+        z: 0,
+        halfU: 2.4,
+        halfV: 2.4,
+      },
+    ];
+    this.xrPlaneBodies.forEach((entry, plane) => {
+      if (!entry.obb || entry.obb.isWall) return;
+      _obbPushLocal.set(0, entry.obb.halfExtents.y, 0);
+      _obbPushLocal.applyQuaternion(entry.obb.quat).add(entry.obb.center);
+      surfaces.push({
+        id: 'plane_' + String((plane as { semanticLabel?: string }).semanticLabel ?? surfaces.length),
+        kind: classifySemanticSupport(
+          (plane as { semanticLabel?: string }).semanticLabel,
+          _obbPushLocal.y,
+          _obbPushLocal.y > 0.1 ? 'furniture' : 'floor'
+        ),
+        x: entry.obb.center.x,
+        y: _obbPushLocal.y,
+        z: entry.obb.center.z,
+        halfU: entry.obb.halfExtents.x,
+        halfV: entry.obb.halfExtents.z,
+      });
+    });
+    this.xrMeshBodies.forEach((entry, mesh) => {
+      _obbPushLocal.set(0, entry.obb.halfExtents.y, 0);
+      _obbPushLocal.applyQuaternion(entry.obb.quat).add(entry.obb.center);
+      surfaces.push({
+        id: 'mesh_' + String((mesh as { semanticLabel?: string }).semanticLabel ?? surfaces.length),
+        kind: classifySemanticSupport(
+          (mesh as { semanticLabel?: string }).semanticLabel,
+          _obbPushLocal.y,
+          'furniture'
+        ),
+        x: entry.obb.center.x,
+        y: _obbPushLocal.y,
+        z: entry.obb.center.z,
+        halfU: entry.obb.halfExtents.x,
+        halfV: entry.obb.halfExtents.z,
+      });
+    });
+    return surfaces;
+  }
+
+  public applyCharacterWorldDelta(
+    inst: PhysicsCharacterInstance,
+    deltaPos: THREE.Vector3,
+    deltaQuat: THREE.Quaternion
+  ): void {
+    const originX = inst.bodies.pelvis.position.x;
+    const originY = inst.bodies.pelvis.position.y;
+    const originZ = inst.bodies.pelvis.position.z;
+    ALL_PART_KEYS.forEach((key) => {
+      const body = inst.bodies[key];
+      _tmpVec.set(body.position.x - originX, body.position.y - originY, body.position.z - originZ);
+      _tmpVec.applyQuaternion(deltaQuat);
+      body.position.set(
+        originX + deltaPos.x + _tmpVec.x,
+        originY + deltaPos.y + _tmpVec.y,
+        originZ + deltaPos.z + _tmpVec.z
+      );
+      _tmpQuat.set(body.quaternion.x, body.quaternion.y, body.quaternion.z, body.quaternion.w);
+      _tmpQuat.premultiply(deltaQuat);
+      body.quaternion.set(_tmpQuat.x, _tmpQuat.y, _tmpQuat.z, _tmpQuat.w);
+    });
+    inst.visualRoot.position.add(deltaPos);
+    inst.visualRoot.quaternion.premultiply(deltaQuat);
+    inst.contactShadow.position.add(deltaPos);
+    inst.moveRingGroup.position.add(deltaPos);
   }
 
   private clampInsideRoomPolygon(
@@ -1424,6 +1537,7 @@ export class SanctuaryPhysicsWorld {
           label === 'ceiling' ||
           (worldPos.y > 1.35 && isHorizontal);
         if (isCeiling) {
+          this.xrCeilingY = pose.transform.position.y;
           if (existing) {
             this.xrPlaneBodies.delete(plane);
             changed = true;
@@ -1485,6 +1599,7 @@ export class SanctuaryPhysicsWorld {
           shadowMesh.position.copy(surfacePos);
           shadowMesh.quaternion.copy(worldQuat).multiply(_tmpPlaneQuat);
           shadowMesh.receiveShadow = true;
+          stabilizeGroundDecal(shadowMesh.material as THREE.Material, this.mrDepthSensingActive);
           scene.add(shadowMesh);
         }
 
@@ -1658,6 +1773,7 @@ export class SanctuaryPhysicsWorld {
         changed = true;
       }
       this.rebuildXrRaycastMeshes();
+      this.surfaceQuery.invalidate();
     } else {
       this.rebuildXrRaycastMeshes();
     }
@@ -1790,6 +1906,8 @@ export class SanctuaryPhysicsWorld {
     if (asset.vrm?.humanoid) {
       asset.vrm.humanoid.autoUpdateHumanBones = false;
     }
+    optimizeVrmForMr(visualRoot, asset.vrm);
+    classifyOcclusionMaterials(visualRoot);
 
     const bones = extractMappedBones(visualRoot, asset.vrm);
     visualRoot.updateMatrixWorld(true);
@@ -2595,7 +2713,9 @@ export class SanctuaryPhysicsWorld {
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
+    stabilizeGroundDecal(contactShadowMat, false);
     const contactShadow = new THREE.Mesh(
       new THREE.PlaneGeometry(0.76, 0.76),
       contactShadowMat
@@ -3832,7 +3952,18 @@ export class SanctuaryPhysicsWorld {
       Math.max(pelvis.position.y, preferred.y + 0.4, 1.2),
       pelvis.position.z
     );
-    const targetY = surfaceY + this.getPoseFloorOffset(inst);
+    const lying =
+      inst.mode === 'sleep' ||
+      inst.mode === 'awake' ||
+      inst.mode === 'lie_back' ||
+      inst.mode === 'recline';
+    const supportKind = classifySemanticSupport(
+      preferred.kind === 'floor' ? 'floor' : '',
+      surfaceY,
+      preferred.kind
+    );
+    const groundedY = groundedSupportHeight(surfaceY, supportKind, inst.scale, lying);
+    const targetY = groundedY + this.getPoseFloorOffset(inst);
     if (usesDynamicRagdoll(inst.mode)) {
       const lift = targetY - pelvis.position.y;
       ALL_PART_KEYS.forEach((key) => {
@@ -4200,6 +4331,7 @@ export class SanctuaryPhysicsWorld {
     scene.remove(inst.colliderProxyGroup);
     scene.remove(inst.moveRingGroup);
     scene.remove(inst.contactShadow);
+    this.secondaryMotion.forget(inst.instanceId);
     inst.moveRingOuter.geometry.dispose();
     inst.moveRingDisc.geometry.dispose();
     inst.moveRingOuterMat.dispose();
@@ -5164,11 +5296,12 @@ export class SanctuaryPhysicsWorld {
   }
 
   private getSurfaceHeightUnder(x: number, y: number, z: number): number {
-    const meshHit = raycastSupportSurface(
+    const meshHit = this.surfaceQuery.sampleDown(
       this.xrRaycastMeshes,
       x,
       z,
       Math.max(y + 0.28, 1.65),
+      performance.now(),
       5.2
     );
     if (meshHit && meshHit.point.y <= y + 0.08) {
@@ -5689,6 +5822,7 @@ export class SanctuaryPhysicsWorld {
     playerHeadPos?: THREE.Vector3,
     handProbes?: HandPushProbe[]
   ): void {
+    delta = clampPhysicsDelta(delta);
     _sleepHoldInsts.clear();
 
     // 1) Process active grabs cleanly BEFORE physics integration
@@ -5896,6 +6030,17 @@ export class SanctuaryPhysicsWorld {
     } finally {
       this.activeStepInsts = [];
     }
+
+    const secondaryFrame = this.secondaryMotion.nextFrame();
+    const rankedSecondary = rankCharactersByDistance(
+      instances.map((entry) => ({
+        id: entry.instanceId,
+        x: entry.bodies.pelvis.position.x,
+        z: entry.bodies.pelvis.position.z,
+      })),
+      playerHeadPos?.x ?? 0,
+      playerHeadPos?.z ?? 0
+    );
 
     for (let i = 0; i < instances.length; i++) {
       const inst = instances[i];
@@ -7271,15 +7416,31 @@ export class SanctuaryPhysicsWorld {
               (!holdingThisSleep &&
                 elapsed > inst.pushWakeUntil &&
                 clothContactBoost < 0.05));
+          const rankInfo = rankedSecondary.get(inst.instanceId);
+          const rank = rankInfo?.rank ?? i;
+          const distance = rankInfo?.distance ?? 0;
+          const updateSecondary = shouldUpdateSecondaryMotion(
+            secondaryFrame,
+            rank,
+            distance,
+            distance < 6.5
+          );
+          const secondaryDelta = this.secondaryMotion.consumeDelta(
+            inst.instanceId,
+            delta,
+            updateSecondary
+          );
           if (sleepRestingCalm) {
             // Keep facial expressions and VRM Spring Bones running while the
             // main ragdoll is settled. Skipping VRM.update() here is intentional
             // (it would also update the humanoid), but skipping the spring-bone
             // manager entirely freezes VRM hair/accessory motion at rest.
             inst.vrm.expressionManager?.update();
-            inst.vrm.springBoneManager?.update(delta);
+            if (secondaryDelta != null) inst.vrm.springBoneManager?.update(secondaryDelta);
+          } else if (secondaryDelta != null) {
+            inst.vrm.update(secondaryDelta);
           } else {
-            inst.vrm.update(delta);
+            inst.vrm.expressionManager?.update();
           }
         } catch {
           // Guard against corrupted VRM springBone/expression state
@@ -7289,15 +7450,25 @@ export class SanctuaryPhysicsWorld {
       if (inst.transformConstraints.length > 0) {
         this.stepUnityTransformConstraints(inst);
       }
-      const heightFade = Math.max(
-        0,
-        Math.min(1, 1 - (pelvisPos.y - groundY - 0.15) * 0.45)
+      const supportHit = this.surfaceQuery.sampleDown(
+        this.xrRaycastMeshes,
+        pelvisPos.x,
+        pelvisPos.z,
+        Math.max(pelvisPos.y + 0.4, 1.65),
+        performance.now(),
+        5.2
       );
-      inst.contactShadow.position.set(pelvisPos.x, groundY + 0.005, pelvisPos.z);
-      inst.contactShadow.scale.setScalar(
-        (0.92 + (1 - heightFade) * 0.4) * inst.scale
+      placeContactShadowOnSurface(
+        inst.contactShadow,
+        inst.contactShadowMat,
+        pelvisPos.x,
+        pelvisPos.z,
+        supportHit,
+        groundY,
+        pelvisPos.y - groundY,
+        inst.scale,
+        this.mrDepthSensingActive
       );
-      inst.contactShadowMat.opacity = 0.08 + heightFade * 0.46;
 
       // Sync Move Ring underneath character in full 3D space (follows elevated/airborne characters freely, rests on surface when grounded!)
       let minCharY = Infinity;

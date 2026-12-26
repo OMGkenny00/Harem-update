@@ -19,6 +19,8 @@ import {
   cycleSelectedInstanceId,
   depthOcclusionToggleLabel,
   depthOcclusionToggleVisible,
+  roomScanButtonVisible,
+  roomScanStatusLabel,
   sliderFromCharacterScale,
   sliderFromChestScale,
   spawnCapacityLabel,
@@ -80,6 +82,7 @@ export interface VrPanelCallbacks {
   onToggleCelShaded: () => void;
   onToggleDepthOcclusion: () => void;
   onSetRoomTheme: (theme: RoomTheme) => void;
+  onScanRoom: () => void;
   onExitVr: () => void;
 }
 
@@ -1321,6 +1324,26 @@ export function createVrLeftHandMenu(
         ctx.font = '600 18px "Plus Jakarta Sans", sans-serif';
         ctx.textAlign = 'left';
         ctx.fillText('Depth occlusion is available in Quest mixed reality when depth sensing is active.', 28, contentTop + 318);
+      }
+
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '600 18px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(roomScanStatusLabel(runtime), 28, contentTop + 372);
+
+      if (roomScanButtonVisible(runtime)) {
+        drawBtn(
+          'scan-room-btn',
+          28,
+          contentTop + 392,
+          964,
+          56,
+          'Scan Room',
+          false,
+          '#38bdf8',
+          callbacks.onScanRoom,
+          20
+        );
       }
     }
 

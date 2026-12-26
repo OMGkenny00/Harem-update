@@ -15,6 +15,9 @@ export interface VrPanelRuntimeState {
   maxSpawned: number;
   depthSensingSupported: boolean;
   depthOcclusionEnabled: boolean;
+  roomScanAvailable: boolean;
+  roomCaptureAvailable: boolean;
+  anchorsSupported: boolean;
 }
 
 export const DEFAULT_VR_PANEL_RUNTIME: VrPanelRuntimeState = {
@@ -22,6 +25,9 @@ export const DEFAULT_VR_PANEL_RUNTIME: VrPanelRuntimeState = {
   maxSpawned: MAX_SPAWNED_CHARACTERS,
   depthSensingSupported: false,
   depthOcclusionEnabled: false,
+  roomScanAvailable: false,
+  roomCaptureAvailable: false,
+  anchorsSupported: false,
 };
 
 export const CHARACTER_SCALE_STEP = 0.1;
@@ -84,6 +90,20 @@ export function depthOcclusionToggleVisible(runtime: VrPanelRuntimeState): boole
 export function depthOcclusionToggleLabel(runtime: VrPanelRuntimeState): string {
   if (!runtime.depthSensingSupported) return 'Depth Occlusion: Unavailable';
   return runtime.depthOcclusionEnabled ? 'Depth Occlusion: ON' : 'Depth Occlusion: OFF';
+}
+
+export function roomScanButtonVisible(runtime: VrPanelRuntimeState): boolean {
+  return runtime.roomCaptureAvailable && !runtime.roomScanAvailable;
+}
+
+export function roomScanStatusLabel(runtime: VrPanelRuntimeState): string {
+  if (runtime.roomScanAvailable) {
+    return runtime.anchorsSupported
+      ? 'Room scan ready · anchors keep placed characters on furniture'
+      : 'Room scan ready · placement uses scene mesh grounding';
+  }
+  if (runtime.roomCaptureAvailable) return 'No room scan yet. Scan the room to place characters on furniture.';
+  return 'Scene mesh is unavailable. Characters use the floor until a scan is shared.';
 }
 
 export function sandboxMotionModeIds(): CharacterPhysicsMode[] {
