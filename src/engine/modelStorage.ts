@@ -3456,6 +3456,101 @@ function computeBoxOverlapRatio(a: THREE.Box3, b: THREE.Box3): { iou: number; yO
   };
 }
 
+function maskPairedBodyTrianglesUnderClothing(root: THREE.Group): void {
+  root.updateMatrixWorld(true);
+  const bodyMeshes: THREE.SkinnedMesh[] = [];
+  const garmentMeshes: THREE.SkinnedMesh[] = [];
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.SkinnedMesh)) return;
+    if (obj.userData.__sanctuaryClothingAttachment) garmentMeshes.push(obj);
+    else if (/^Body_\\(merged\\)$/i.test(obj.name) ||
+      /Body_00_.*SKIN/i.test((Array.isArray(obj.material) ? obj.material : [obj.material]).map((m) => m?.name ?? '').join(' '))) {
+      bodyMeshes.push(obj);
+    }
+  });
+  if (bodyMeshes.length === 0 || garmentMeshes.length === 0) return;
+
+  const triangleKey = (a: number, b: number, c: number): string =>
+    a < b ? (b < c ? `${a},${b},${c}` : a < c ? `${a},${c},${b}` : `${c},${a},${b}`)
+      : (a < c ? `${b},${a},${c}` : b < c ? `${b},${c},${a}` : `${c},${b},${a}`);
+
+  let totalHiddenTriangles = 0;
+  let totalMatchedGarments = 0;
+  for (const body of bodyMeshes) {
+    const bodyGeometry = body.geometry;
+    const bodyPositions = bodyGeometry.getAttribute('position');
+    if (!bodyPositions || !bodyGeometry.index) continue;
+    const covered = new Set<string>();
+    for (const garment of garmentMeshes) {
+      const garmentGeometry = garment.geometry;
+      const garmentPositions = garmentGeometry.getAttribute('position');
+      const garmentIndex = garmentGeometry.index;
+      if (!garmentPositions || !garmentIndex || garmentPositions.count !== bodyPositions.count) continue;
+
+      // VRoid's material-split clothing exports commonly retain the source
+      // avatar's shared vertex buffer and only change the triangle index list.
+      // Confirm that topology before using those indices to hide body triangles.
+      let maxPositionDelta = 0;
+      const sampleCount = Math.min(24, bodyPositions.count);
+      for (let sample = 0; sample < sampleCount; sample++) {
+        const vertex = sampleCount <= 1 ? 0 : Math.floor(sample * (bodyPositions.count - 1) / (sampleCount - 1));
+        const dx = bodyPositions.getX(vertex) - garmentPositions.getX(vertex);
+        const dy = bodyPositions.getY(vertex) - garmentPositions.getY(vertex);
+        const dz = bodyPositions.getZ(vertex) - garmentPositions.getZ(vertex);
+        maxPositionDelta = Math.max(maxPositionDelta, Math.hypot(dx, dy, dz));
+      }
+      if (maxPositionDelta > 0.0005) continue;
+
+      const garmentIndices = garmentIndex.array;
+      for (let i = 0; i + 2 < garmentIndices.length; i += 3) {
+        covered.add(triangleKey(garmentIndices[i], garmentIndices[i + 1], garmentIndices[i + 2]));
+      }
+      totalMatchedGarments++;
+    }
+    if (covered.size === 0) continue;
+
+    const sourceIndices = bodyGeometry.index.array;
+    const originalGroups = bodyGeometry.groups.length > 0
+      ? bodyGeometry.groups.map((group) => ({ start: group.start, count: group.count, materialIndex: group.materialIndex }))
+      : [{ start: 0, count: sourceIndices.length, materialIndex: 0 }];
+    const filteredIndices: number[] = [];
+    const filteredGroups: Array<{ start: number; count: number; materialIndex: number }> = [];
+    let hiddenForBody = 0;
+    for (const group of originalGroups) {
+      const groupStart = Math.max(0, group.start);
+      const groupEnd = Math.min(sourceIndices.length, group.start + group.count);
+      const start = filteredIndices.length;
+      for (let i = groupStart; i + 2 < groupEnd; i += 3) {
+        const a = sourceIndices[i], b = sourceIndices[i + 1], c = sourceIndices[i + 2];
+        if (covered.has(triangleKey(a, b, c))) {
+          hiddenForBody++;
+          continue;
+        }
+        filteredIndices.push(a, b, c);
+      }
+      if (filteredIndices.length > start) {
+        filteredGroups.push({ start, count: filteredIndices.length - start, materialIndex: group.materialIndex });
+      }
+    }
+    if (hiddenForBody === 0 || filteredIndices.length === 0) continue;
+
+    const maskedGeometry = bodyGeometry.clone();
+    maskedGeometry.setIndex(new THREE.BufferAttribute(new Uint32Array(filteredIndices), 1));
+    maskedGeometry.clearGroups();
+    filteredGroups.forEach((group) => maskedGeometry.addGroup(group.start, group.count, group.materialIndex));
+    maskedGeometry.computeBoundingSphere();
+    body.geometry = maskedGeometry;
+    totalHiddenTriangles += hiddenForBody;
+  }
+  logDiagnostic('info', 'model-fit', 'Paired VRoid body triangles masked beneath matching clothing topology', {
+    bodyMeshCount: bodyMeshes.length,
+    garmentMeshCount: garmentMeshes.length,
+    topologyMatchedGarmentCount: totalMatchedGarments,
+    hiddenBodyTriangleCount: totalHiddenTriangles,
+    method: 'shared-vertex-topology-index-subtraction',
+  });
+}
+
 function attachExtraModelToPrimary(
   primaryRoot: THREE.Group,
   extraRoot: THREE.Group,
@@ -4685,6 +4780,9 @@ export async function loadAvatarFromRecord(
         }
       });
     }
+
+    // Remove BO body triangles only when a CLO garment proves it shares the exact VRoid vertex topology.
+    maskPairedBodyTrianglesUnderClothing(innerRoot);
 
     // Ensure final combined avatar height is sensible (~1.58m) after joining parts
     innerRoot.updateMatrixWorld(true);
