@@ -166,6 +166,7 @@ interface MappedBones {
   hips: THREE.Object3D | null;
   spine: THREE.Object3D | null;
   chest: THREE.Object3D | null;
+  upperChest: THREE.Object3D | null;
   neck: THREE.Object3D | null;
   head: THREE.Object3D | null;
   leftEye: THREE.Object3D | null;
@@ -293,6 +294,7 @@ export interface PhysicsCharacterInstance {
   restHipsWorldPos: THREE.Vector3;
   restWorldQuats: Partial<Record<RagdollPartKey, THREE.Quaternion>>;
   restChestWorldQuat: THREE.Quaternion | null;
+  restUpperChestLocalQuat: THREE.Quaternion | null;
   restNeckLocalQuat: THREE.Quaternion | null;
   restShoulderLocalQuatL: THREE.Quaternion | null;
   restShoulderLocalQuatR: THREE.Quaternion | null;
@@ -1653,7 +1655,7 @@ export class SanctuaryPhysicsWorld {
 
     // Record the actual FBX/VRM humanoid mapping before physics starts driving bones.
     const rigBoneEntries: [string, THREE.Object3D | null][] = [
-      ['hips', bones.hips], ['spine', bones.spine], ['chest', bones.chest], ['head', bones.head],
+      ['hips', bones.hips], ['spine', bones.spine], ['chest', bones.chest], ['upperChest', bones.upperChest], ['head', bones.head],
       ['leftShoulder', bones.leftShoulder], ['leftUpperArm', bones.leftUpperArm],
       ['leftLowerArm', bones.leftLowerArm], ['leftHand', bones.leftHand],
       ['rightShoulder', bones.rightShoulder], ['rightUpperArm', bones.rightUpperArm],
@@ -1708,6 +1710,7 @@ export class SanctuaryPhysicsWorld {
       mappedBones: rigBoneAudit,
     });
     const restHipsLocalPos = bones.hips ? bones.hips.position.clone() : null;
+    const restUpperChestLocalQuat = bones.upperChest ? bones.upperChest.quaternion.clone() : null;
     const restNeckLocalQuat = bones.neck ? bones.neck.quaternion.clone() : null;
     const restShoulderLocalQuatL = bones.leftShoulder ? bones.leftShoulder.quaternion.clone() : null;
     const restShoulderLocalQuatR = bones.rightShoulder ? bones.rightShoulder.quaternion.clone() : null;
@@ -2773,6 +2776,7 @@ export class SanctuaryPhysicsWorld {
       restHipsWorldPos: rPelvis.clone(),
       restWorldQuats,
       restChestWorldQuat,
+      restUpperChestLocalQuat,
       restNeckLocalQuat,
       restShoulderLocalQuatL,
       restShoulderLocalQuatR,
@@ -5954,6 +5958,16 @@ export class SanctuaryPhysicsWorld {
           inst.bones.chest.updateMatrixWorld(true);
         }
 
+        // VRoid rigs place UpperChest between Chest and Neck. The ragdoll
+        // drives Chest, but leaving UpperChest untouched makes the neck, head,
+        // hair and upper-body garments lag behind as a disconnected island.
+        // Preserve UpperChest's authored local rest transform so it inherits
+        // the driven Chest transform every frame.
+        if (inst.bones.upperChest && inst.restUpperChestLocalQuat) {
+          inst.bones.upperChest.quaternion.slerp(inst.restUpperChestLocalQuat, lerpAlpha);
+          inst.bones.upperChest.updateMatrixWorld(true);
+        }
+
         // Clavicle articulation (relaxed posture drop or bracing shift)
         const shRoll =
           inst.mode === 'all_fours'
@@ -7125,6 +7139,7 @@ function extractMappedBones(root: THREE.Group, vrm: VRM | null): MappedBones {
       hips: getVrmBone('hips'),
       spine: getVrmBone('spine'),
       chest: getVrmBone('chest'),
+      upperChest: getVrmBone('upperChest'),
       neck: getVrmBone('neck'),
       head: getVrmBone('head'),
       leftEye: getVrmBone('leftEye'),
@@ -7355,8 +7370,12 @@ function extractMappedBones(root: THREE.Group, vrm: VRM | null): MappedBones {
     /twist|roll|helper/i
   );
   const chest = findUniqueBone(
-    /upper[._\s-]?chest|spine2|j_bip_c_chest|(?:\b胸\b)/i,
-    /twist|roll|helper|breast|boob|oppai|chest[._-]?[lr]/i
+    /(mixamorig:|j_bip_c_|bip\d+[._\s-]*)?(?:chest\b|胸)/i,
+    /upper|spine2|twist|roll|helper|breast|boob|oppai|chest[._-]?[lr]/i
+  );
+  const upperChest = findUniqueBone(
+    /(upper[._\s-]?chest|spine2|j_bip_c_upperchest)/i,
+    /twist|roll|helper|breast|boob|oppai/i
   );
   const spine = findUniqueBone(
     /(mixamorig:|j_bip_c_|bip\d+[._\s-]*)?(?:spine\b|上半身)/i,
@@ -7447,6 +7466,7 @@ function extractMappedBones(root: THREE.Group, vrm: VRM | null): MappedBones {
     hips,
     spine,
     chest,
+    upperChest,
     neck,
     head,
     leftEye,
