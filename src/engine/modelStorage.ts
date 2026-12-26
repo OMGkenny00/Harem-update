@@ -3537,7 +3537,7 @@ function maskPairedBodyTrianglesUnderClothing(root: THREE.Group): void {
         tmpC.fromBufferAttribute(position,index.getX(i+2)).applyMatrix4(body.matrixWorld);
         centroid.copy(tmpA).add(tmpB).add(tmpC).multiplyScalar(1/3);
         edgeA.subVectors(tmpB,tmpA);edgeB.subVectors(tmpC,tmpA);
-        normal.crossVectors(edgeA,edgeB).normalize().applyMatrix3(normalMatrix).normalize();
+        normal.crossVectors(edgeA,edgeB).normalize();
         const [cx,cy,cz]=cellOf(centroid);
         let covered=false;
         let nearest=coverageDistance;
