@@ -3607,7 +3607,7 @@ function buildPairedBodyMasks(root: THREE.Group): void {
   if (!bodyMeshes.length || !garmentMeshes.length) return;
 
   const cellSize = 0.025;
-  const referenceDistance = 0.012;
+  const referenceDistance = 0.02;
   const garmentDistance = 0.075;
   type SurfaceSample = { point: THREE.Vector3; normal: THREE.Vector3 };
   type SurfaceBuckets = Map<string, SurfaceSample[]>;
@@ -3694,7 +3694,7 @@ function buildPairedBodyMasks(root: THREE.Group): void {
     return best;
   };
 
-  const referenceBuckets: SurfaceBuckets[] = precutBodyMeshes.map(buildSurfaceBuckets);
+  const referenceBuckets: SurfaceBuckets[] = precutBodyMeshes.map(buildSurfaceBuckets).filter((buckets) => buckets.size > 0);
   const garmentBuckets = new Map<THREE.SkinnedMesh, SurfaceBuckets>(
     garmentMeshes.map((garment) => [garment, buildSurfaceBuckets(garment)])
   );
@@ -3737,13 +3737,13 @@ function buildPairedBodyMasks(root: THREE.Group): void {
         // This keeps Tops, Bottoms and Shoes as independent reversible masks.
         let owner: THREE.SkinnedMesh | null = null;
         let ownerDistance = garmentDistance;
-        garmentBuckets.forEach((buckets, garment) => {
+        for (const [garment, buckets] of garmentBuckets) {
           const distance = nearestSurfaceDistance(centroid, faceNormal, buckets, garmentDistance, 'either');
           if (distance < ownerDistance) {
             owner = garment;
             ownerDistance = distance;
           }
-        });
+        }
         if (owner) {
           const state = body.userData.__sanctuaryPairedBodyMask as PairedBodyMaskState;
           let mask = state.masksByGarment.get(owner);
