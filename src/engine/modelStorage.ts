@@ -3600,12 +3600,15 @@ function applyPairedBodyMaskForRoot(root: THREE.Group): void {
       : [{ start: 0, count: indexCount, materialIndex: 0 }];
     const filteredIndices: number[] = [];
     const filteredGroups: Array<{ start: number; count: number; materialIndex: number }> = [];
-    let triangleNumber = 0;
     for (const group of groups) {
       const groupStart = filteredIndices.length;
       const end = Math.min(indexCount, group.start + group.count);
       for (let i = Math.max(0, group.start); i + 2 < end; i += 3) {
-        if (hiddenTriangles.has(triangleNumber++)) continue;
+        // Groups can overlap (VRoid skin + outline often reference the same
+        // index range). Mask by the original source triangle, not by a running
+        // counter across groups, so every material pass receives the same cut.
+        const sourceTriangle = Math.floor(i / 3);
+        if (hiddenTriangles.has(sourceTriangle)) continue;
         filteredIndices.push(getIndex(i), getIndex(i + 1), getIndex(i + 2));
       }
       if (filteredIndices.length > groupStart) {
@@ -3652,8 +3655,10 @@ function buildPairedBodyMasks(root: THREE.Group): void {
   // Cache a separate triangle mask for each garment. This lets clothing toggles
   // restore the exact original BO geometry and apply only the currently visible CLO items.
   const cellSize = 0.025;
-  const coverageDistance = 0.032;
-  const normalThreshold = 0.35;
+  // Keep the body cut tightly bound to the actual garment surface. The old 32 mm
+  // radius also matched nearby skin on adjacent regions, producing oversized cuts.
+  const coverageDistance = 0.018;
+  const normalThreshold = 0.65;
   type SurfaceSample = { point: THREE.Vector3; normal: THREE.Vector3 };
   const cellKey = (x: number, y: number, z: number) => `${x},${y},${z}`;
   const cellOf = (p: THREE.Vector3) => [
