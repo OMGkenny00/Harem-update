@@ -3490,7 +3490,7 @@ export function applyPairedBodyMaskForRoot(root: THREE.Group): void {
     if (!(obj instanceof THREE.SkinnedMesh)) return;
     if (obj.userData.__sanctuaryPairedCutBody) pairedCutBodies.push(obj);
     else if (isPairedClothingMesh(obj)) garments.push(obj);
-    else if (/^Body_\\(merged\\)$/i.test(obj.name) ||
+    else if (/^Body_\(merged\)$/i.test(obj.name) ||
       /Body_00_.*SKIN/i.test((Array.isArray(obj.material) ? obj.material : [obj.material]).map((m) => m?.name ?? '').join(' '))) {
       bodies.push(obj);
     }
@@ -3599,7 +3599,7 @@ export function buildPairedBodyMasks(root: THREE.Group): void {
     if (!(obj instanceof THREE.SkinnedMesh)) return;
     if (obj.userData.__sanctuaryPairedCutBody) precutBodyMeshes.push(obj);
     else if (isPairedClothingMesh(obj)) garmentMeshes.push(obj);
-    else if (/^Body_\\(merged\\)$/i.test(obj.name) ||
+    else if (/^Body_\(merged\)$/i.test(obj.name) ||
       /Body_00_.*SKIN/i.test((Array.isArray(obj.material) ? obj.material : [obj.material]).map((m) => m?.name ?? '').join(' '))) {
       bodyMeshes.push(obj);
     }
@@ -3757,23 +3757,17 @@ export function buildPairedBodyMasks(root: THREE.Group): void {
         );
         if (existsInPrecut) continue;
 
-        // A missing triangle belongs to the single nearest garment surface.
-        // This keeps Tops, Bottoms and Shoes as independent reversible masks.
-        let owner: THREE.SkinnedMesh | null = null;
-        let ownerDistance = garmentDistance;
+        // A missing triangle can be covered by more than one garment surface.
+        // Record it in every matching garment mask so each toggle remains
+        // independent and the active masks combine as a union.
         for (const [garment, buckets] of garmentBuckets) {
           const distance = nearestSurfaceDistance(centroid, faceNormal, buckets, garmentDistance, 'either');
-          if (distance < ownerDistance) {
-            owner = garment;
-            ownerDistance = distance;
-          }
-        }
-        if (owner) {
+          if (distance === Infinity) continue;
           const state = body.userData.__sanctuaryPairedBodyMask as PairedBodyMaskState;
-          let mask = state.masksByGarment.get(owner);
+          let mask = state.masksByGarment.get(garment);
           if (!mask) {
             mask = new Set<number>();
-            state.masksByGarment.set(owner, mask);
+            state.masksByGarment.set(garment, mask);
           }
           mask.add(triangle);
         }
@@ -4373,7 +4367,7 @@ function attachExtraModelToPrimary(
       // garments, so swapping this renderer in/out is more faithful than
       // attempting to infer the cut from garment proximity.
       const hasSkinMaterial = materialNames.some((name) => /SKIN/i.test(name));
-      const isCanonicalVroidBodyRenderer = /^Body_\\(merged\\)(?:_2)?$/i.test(mName);
+      const isCanonicalVroidBodyRenderer = /^Body_\(merged\)(?:_2)?$/i.test(mName);
       const isPrecutSkinBody =
         preserveWearablesOnly &&
         !isWearableMesh &&
