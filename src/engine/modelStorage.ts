@@ -3818,6 +3818,7 @@ function attachExtraModelToPrimary(
   let removedExactDuplicateMeshes = 0;
   const removedMeshNames: string[] = [];
   const preservedMeshNames: string[] = [];
+  const preservedPrecutSkinBodyMeshes: string[] = [];
 
   const primaryMeshes: {
     normName: string;
@@ -4293,12 +4294,17 @@ function attachExtraModelToPrimary(
       // reference. VRoid has already removed the body polygons beneath its
       // garments, so swapping this renderer in/out is more faithful than
       // attempting to infer the cut from garment proximity.
+      const hasSkinMaterial = materialNames.some((name) => /SKIN/i.test(name));
+      const isCanonicalVroidBodyRenderer = /^Body_\\(merged\\)(?:_2)?$/i.test(mName);
       const isPrecutSkinBody =
         preserveWearablesOnly &&
         !isWearableMesh &&
         /body/i.test(mName) &&
-        materialNames.some((name) => /(?:^|[_\\s])SKIN(?:[_\\s)]|$)/i.test(name));
-      if (isPrecutSkinBody) obj.userData.__sanctuaryPairedCutBody = true;
+        (hasSkinMaterial || isCanonicalVroidBodyRenderer);
+      if (isPrecutSkinBody) {
+        obj.userData.__sanctuaryPairedCutBody = true;
+        preservedPrecutSkinBodyMeshes.push(mName || '(unnamed mesh)');
+      }
 
       // A paired clothing VRM contributes wearables plus its creator-cut skin.
       const discardFromClothingSource = preserveWearablesOnly && !isWearableMesh && !isPrecutSkinBody;
@@ -4328,6 +4334,7 @@ function attachExtraModelToPrimary(
     secondaryLooksLikeFullAvatar: extraHasFullHumanoidRig,
     removedMeshNames,
     preservedMeshNames,
+    preservedPrecutSkinBodyMeshes,
     preservedMeshes: Math.max(0, extraSignificantMeshes - duplicateMeshCount),
   });
 
