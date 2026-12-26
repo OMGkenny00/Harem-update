@@ -354,6 +354,38 @@ export function buildPairedBodyMasks(root: THREE.Group): void {
   );
   const shoeMeshes = garmentMeshes.filter((garment) => isShoeGarment(garment));
 
+  // VRoid's paired exports commonly preserve the complete body's vertex
+  // positions and triangle topology in the creator-cut reference. Use that
+  // correspondence first: a triangle present in the pre-cut body is exposed
+  // skin and must never be hidden by a garment. Spatial matching remains only
+  // a fallback for exports whose topology differs.
+  const trianglePositionKey = (mesh: THREE.SkinnedMesh, a: number, b: number, c: number): string => {
+    const points = [getSkinnedWorldVertex(mesh, a, new THREE.Vector3()),
+      getSkinnedWorldVertex(mesh, b, new THREE.Vector3()),
+      getSkinnedWorldVertex(mesh, c, new THREE.Vector3())];
+    const keys = points.map((point) =>
+      `${Math.round(point.x * 1000)},${Math.round(point.y * 1000)},${Math.round(point.z * 1000)}`
+    ).sort();
+    return keys.join('|');
+  };
+  const precutTriangleKeys = new Set<string>();
+  let precutTriangleCount = 0;
+  for (const reference of precutBodyMeshes) {
+    const geometry = reference.geometry;
+    const position = geometry.getAttribute('position');
+    if (!position) continue;
+    const index = geometry.index;
+    const count = index?.count ?? position.count;
+    for (let i = 0; i + 2 < count; i += 3) {
+      const a = index ? index.getX(i) : i;
+      const b = index ? index.getX(i + 1) : i + 1;
+      const c = index ? index.getX(i + 2) : i + 2;
+      precutTriangleKeys.add(trianglePositionKey(reference, a, b, c));
+      precutTriangleCount++;
+    }
+  }
+  let exactPrecutTriangleMatches = 0;
+
   logDiagnostic('info', 'model-fit', 'Paired VRoid mask surfaces sampled from refreshed skeleton poses', {
     bodyMeshes: bodyMeshes.map((mesh) => ({ name: mesh.name, vertices: mesh.geometry.getAttribute('position')?.count ?? 0 })),
     precutReferenceMeshes: precutBodyMeshes.map((mesh) => ({ name: mesh.name, vertices: mesh.geometry.getAttribute('position')?.count ?? 0 })),
@@ -363,6 +395,8 @@ export function buildPairedBodyMasks(root: THREE.Group): void {
       vertices: mesh.geometry.getAttribute('position')?.count ?? 0,
     })),
     referenceBucketCount: referenceBuckets.reduce((sum, buckets) => sum + buckets.size, 0),
+    precutTriangleCount,
+    exactPrecutTriangleMatches,
     garmentBucketCount: Array.from(garmentBuckets.values()).reduce((sum, buckets) => sum + buckets.size, 0),
     referenceDistanceMeters: referenceDistance,
     garmentAssignmentDistanceMeters: garmentDistance,
@@ -397,6 +431,10 @@ export function buildPairedBodyMasks(root: THREE.Group): void {
       centroid.copy(tmpA).add(tmpB).add(tmpC).multiplyScalar(1 / 3);
 
       if (referenceBuckets.length > 0) {
+        if (precutTriangleKeys.has(trianglePositionKey(body, ia, ib, ic))) {
+          exactPrecutTriangleMatches++;
+          continue;
+        }
         const existsInPrecut = referenceBuckets.some(
           (buckets) => nearestSurfaceDistance(centroid, faceNormal, buckets, referenceDistance, 'same') !== Infinity
         );
