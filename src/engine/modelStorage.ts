@@ -3609,15 +3609,22 @@ function buildPairedBodyMasks(root: THREE.Group): void {
   root.updateMatrixWorld(true);
   const bodyMeshes: THREE.SkinnedMesh[] = [];
   const garmentMeshes: THREE.SkinnedMesh[] = [];
+  let hasPrecutSkinBody = false;
   root.traverse((obj) => {
     if (!(obj instanceof THREE.SkinnedMesh)) return;
+    if (obj.userData.__sanctuaryPairedCutBody) {
+      hasPrecutSkinBody = true;
+      return;
+    }
     if (isPairedClothingMesh(obj)) garmentMeshes.push(obj);
     else if (/^Body_\\(merged\\)$/i.test(obj.name) ||
       /Body_00_.*SKIN/i.test((Array.isArray(obj.material) ? obj.material : [obj.material]).map((m) => m?.name ?? '').join(' '))) {
       bodyMeshes.push(obj);
     }
   });
-  if (!bodyMeshes.length || !garmentMeshes.length) return;
+  // The clothing export already contains the authoritative cutout. Do not
+  // layer a second approximate spatial mask over that reference geometry.
+  if (hasPrecutSkinBody || !bodyMeshes.length || !garmentMeshes.length) return;
 
   // Cache a separate triangle mask for each garment. This lets clothing toggles
   // restore the exact original BO geometry and apply only the currently visible CLO items.
