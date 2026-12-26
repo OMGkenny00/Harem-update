@@ -156,11 +156,16 @@ function setup() {
   const mat = mesh.material as THREE.MeshBasicMaterial;
   mat.color.setRGB(0.02, 0.02, 0.02);
   mat.map = new THREE.Texture();
+  mat.transparent = true;
+  mat.opacity = 0.45;
   (mat as THREE.MeshBasicMaterial & { vertexColors: boolean }).vertexColors = true;
   root.add(mesh);
   sanitizeAvatarMaterials(root);
-  assert.equal(mat.vertexColors, false, 'clothing vertex colours must be disabled');
-  assert.ok(mat.color.r + mat.color.g + mat.color.b > 2.5, 'mapped clothing must not stay crushed black');
+  assert.equal(mat.vertexColors, false, 'invalid vertex-colour mode must be disabled when no colour attribute exists');
+  assert.equal(mat.color.r, 0.02, 'authored material tint must be preserved');
+  assert.equal(mat.transparent, true, 'intentional material transparency must be preserved');
+  assert.equal(mat.opacity, 0.45, 'authored material opacity must be preserved');
+  assert.equal(mat.map.colorSpace, THREE.SRGBColorSpace, 'base-colour texture must use sRGB');
 }
 
 {
