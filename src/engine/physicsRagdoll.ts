@@ -260,6 +260,10 @@ export interface SecondaryClothBone {
   maxAngle: number;
   gravityScale: number;
   kind: SecondaryClothKind;
+  /** World "down" at bind time, in the bone parent's rest frame. */
+  restDownLocal: THREE.Vector3;
+  /** Rest distance from the bone tip to each CLOTH_COLLIDE_KEYS body centre, at scale 1. */
+  restColliderClearance: Float32Array;
 }
 
 interface LifelikeChannel {
@@ -355,6 +359,7 @@ export interface PhysicsCharacterInstance {
   restHipsWorldPos: THREE.Vector3;
   restWorldQuats: Partial<Record<RagdollPartKey, THREE.Quaternion>>;
   restChestWorldQuat: THREE.Quaternion | null;
+  restChestLocalQuat: THREE.Quaternion | null;
   restUpperChestLocalQuat: THREE.Quaternion | null;
   restNeckLocalQuat: THREE.Quaternion | null;
   restShoulderLocalQuatL: THREE.Quaternion | null;
@@ -436,6 +441,7 @@ const _limbAim = new THREE.Vector3();
 const _clothCurPos = new THREE.Vector3();
 const _clothRestW = new THREE.Vector3();
 const _clothRestTipW = new THREE.Vector3();
+const _clothRestDownW = new THREE.Vector3();
 const _clothAccel = new THREE.Vector3();
 const _clothDesiredW = new THREE.Vector3();
 const _clothDesiredL = new THREE.Vector3();
@@ -624,6 +630,42 @@ function restoreAuthoredBoneScale(
 ): void {
   if (!bone || !restScale) return;
   bone.scale.copy(restScale);
+}
+
+interface AuthoredNodeTransform {
+  position: THREE.Vector3;
+  quaternion: THREE.Quaternion;
+  scale: THREE.Vector3;
+}
+
+const _authoredRigRest = new WeakMap<THREE.Object3D, Map<THREE.Object3D, AuthoredNodeTransform>>();
+
+/**
+ * Capture every non-mesh node's authored local transform the first time an avatar
+ * is spawned, and restore it on later calls. Pooled avatars reuse one scene graph,
+ * so anything physics, VRM springs or constraints left on a bone would otherwise be
+ * recorded as the "rest pose" of the next spawn.
+ */
+function captureOrRestoreAuthoredRigRest(root: THREE.Object3D): void {
+  const stored = _authoredRigRest.get(root);
+  if (stored) {
+    stored.forEach((rest, node) => {
+      node.position.copy(rest.position);
+      node.quaternion.copy(rest.quaternion);
+      node.scale.copy(rest.scale);
+    });
+    return;
+  }
+  const captured = new Map<THREE.Object3D, AuthoredNodeTransform>();
+  root.traverse((node) => {
+    if (node === root || node instanceof THREE.Mesh) return;
+    captured.set(node, {
+      position: node.position.clone(),
+      quaternion: node.quaternion.clone(),
+      scale: node.scale.clone(),
+    });
+  });
+  _authoredRigRest.set(root, captured);
 }
 
 export class SanctuaryPhysicsWorld {
@@ -1953,6 +1995,7 @@ export class SanctuaryPhysicsWorld {
     visualRoot.position.set(0, 0, 0);
     visualRoot.quaternion.identity();
     visualRoot.scale.setScalar(1);
+    captureOrRestoreAuthoredRigRest(visualRoot);
     scene.add(visualRoot);
 
     if (asset.vrm?.humanoid) {
@@ -2021,6 +2064,7 @@ export class SanctuaryPhysicsWorld {
       mappedBones: rigBoneAudit,
     });
     const restHipsLocalPos = bones.hips ? bones.hips.position.clone() : null;
+    const restChestLocalQuat = bones.chest ? bones.chest.quaternion.clone() : null;
     const restUpperChestLocalQuat = bones.upperChest ? bones.upperChest.quaternion.clone() : null;
     const restNeckLocalQuat = bones.neck ? bones.neck.quaternion.clone() : null;
     const restShoulderLocalQuatL = bones.leftShoulder ? bones.leftShoulder.quaternion.clone() : null;
@@ -2844,6 +2888,16 @@ export class SanctuaryPhysicsWorld {
     const activeSpringBoneSet = new Set<THREE.Object3D>(
       clothBones.map((cb) => cb.bone)
     );
+    // Garment and hair bones often rest inside the coarse collision spheres. Record
+    // how close each tip is authored so collision never pushes it off its rest pose.
+    // Bodies already carry worldOffset here; the rig is still at the origin.
+    clothBones.forEach((cb) => {
+      for (let ck = 0; ck < CLOTH_COLLIDE_KEYS.length; ck++) {
+        const bodyPos = bodies[CLOTH_COLLIDE_KEYS[ck]].position;
+        _clothColCenter.set(bodyPos.x, bodyPos.y, bodyPos.z).sub(worldOffset);
+        cb.restColliderClearance[ck] = cb.tipPosW.distanceTo(_clothColCenter);
+      }
+    });
     logDiagnostic('info', 'spawn-performance', 'Avatar spawn substage completed', {
       modelId,
       stage: 'secondary-rig-discovery',
@@ -3092,6 +3146,7 @@ export class SanctuaryPhysicsWorld {
       restHipsWorldPos: rPelvis.clone(),
       restWorldQuats,
       restChestWorldQuat,
+      restChestLocalQuat,
       restUpperChestLocalQuat,
       restNeckLocalQuat,
       restShoulderLocalQuatL,
@@ -3277,6 +3332,9 @@ export class SanctuaryPhysicsWorld {
       colliderRadii: Object.fromEntries(ALL_PART_KEYS.map((key) => [key, inst.baseBodyShapes[key].radius])),
     });
     this.applyChestScale(inst);
+    // Secondary bones were discovered with the rig at the origin. Re-anchor them now
+    // that placement, bounds correction and chest scale are final.
+    this.settleSecondaryMotion(inst);
     inst.sleepEyeWeight = isFacialSleepMode(inst.mode) ? 1 : 0;
     inst.lookAtPlayer = shouldLookAtPlayerByDefault(inst.mode);
     return inst;
@@ -3330,8 +3388,8 @@ export class SanctuaryPhysicsWorld {
     const target = this.clampToRoomScale(desiredPos.clone(), theme);
     const pelvis = inst.bodies.pelvis.position;
     const dx = target.x - pelvis.x;
-    const dy = target.y - pelvis.y;
     const dz = target.z - pelvis.z;
+    const dy = this.liftClearOfSupport(inst, dx, target.y - pelvis.y, dz, target.y);
 
     ALL_PART_KEYS.forEach((key) => {
       const body = inst.bodies[key];
@@ -3366,6 +3424,53 @@ export class SanctuaryPhysicsWorld {
     inst.colliderProxyGroup.visible = true;
     inst.moveRingGroup.visible = true;
     inst.contactShadow.visible = true;
+    this.settleSecondaryMotion(inst);
+  }
+
+  /**
+   * Return a vertical offset that keeps every ragdoll sphere above its support.
+   * Spawn heights are floor-relative, so moving the pelvis straight to one would
+   * bury the legs of a standing rig and make the solver eject them.
+   */
+  private liftClearOfSupport(
+    inst: PhysicsCharacterInstance,
+    dx: number,
+    dy: number,
+    dz: number,
+    queryY: number
+  ): number {
+    const gap = 0.01 * inst.scale;
+    let safeDy = dy;
+    for (let p = 0; p < ALL_PART_KEYS.length; p++) {
+      const key = ALL_PART_KEYS[p];
+      const body = inst.bodies[key];
+      const shape = inst.baseBodyShapes[key];
+      for (let si = 0; si < shape.offsets.length; si++) {
+        const offset = shape.offsets[si];
+        _cannonShapeOffsetLocal.set(
+          offset.x * inst.scale,
+          offset.y * inst.scale,
+          offset.z * inst.scale
+        );
+        body.quaternion.vmult(_cannonShapeOffsetLocal, _cannonShapeOffsetWorld);
+        const surfaceY = this.getSurfaceHeightUnder(
+          body.position.x + _cannonShapeOffsetWorld.x + dx,
+          queryY,
+          body.position.z + _cannonShapeOffsetWorld.z + dz
+        );
+        const bottomY =
+          body.position.y + _cannonShapeOffsetWorld.y - shape.radius * inst.scale;
+        safeDy = Math.max(safeDy, surfaceY + gap - bottomY);
+      }
+    }
+    return safeDy;
+  }
+
+  /** Clear stale world-space spring state after the avatar has been placed. */
+  private settleSecondaryMotion(inst: PhysicsCharacterInstance): void {
+    inst.visualRoot.updateMatrixWorld(true);
+    inst.vrm?.springBoneManager?.reset();
+    this.reanchorClothBones(inst, true);
     inst.visualRoot.updateMatrixWorld(true);
   }
 
@@ -4392,34 +4497,10 @@ export class SanctuaryPhysicsWorld {
     inst.contactShadowMat.dispose();
 
     if (inst.isFromPool) {
-      // Restore rest bone transforms before returning pooled visualRoot so subsequent spawns start clean
-      if (inst.bones.hips && inst.restHipsLocalPos) {
-        inst.bones.hips.position.copy(inst.restHipsLocalPos);
-      }
-      const partBoneMap: [RagdollPartKey, THREE.Object3D | null][] = [
-        ['pelvis', inst.bones.hips],
-        ['torso', inst.bones.spine ?? inst.bones.chest],
-        ['head', inst.bones.head],
-        ['leftUpperArm', inst.bones.leftUpperArm],
-        ['leftLowerArm', inst.bones.leftLowerArm],
-        ['rightUpperArm', inst.bones.rightUpperArm],
-        ['rightLowerArm', inst.bones.rightLowerArm],
-        ['leftThigh', inst.bones.leftUpperLeg],
-        ['leftShin', inst.bones.leftLowerLeg],
-        ['rightThigh', inst.bones.rightUpperLeg],
-        ['rightShin', inst.bones.rightLowerLeg],
-      ];
-      partBoneMap.forEach(([pk, bone]) => {
-        const restW = inst.restWorldQuats[pk];
-        if (!bone || !restW) return;
-        if (bone.parent) {
-          bone.parent.getWorldQuaternion(_tmpParentWorldQ);
-          _tmpInvParentQ.copy(_tmpParentWorldQ).invert();
-          bone.quaternion.copy(_tmpInvParentQ).multiply(restW);
-        } else {
-          bone.quaternion.copy(restW);
-        }
-      });
+      // Restore the whole authored rig before returning the pooled visualRoot so subsequent
+      // spawns start clean. The root must be reset too: the rest pose is relative to identity.
+      captureOrRestoreAuthoredRigRest(inst.visualRoot);
+      inst.visualRoot.quaternion.identity();
       restoreAuthoredBoneScale(inst.bones.chest, inst.restChestScale);
       restoreAuthoredBoneScale(inst.bones.upperChest, inst.restUpperChestScale);
       inst.visualRoot.scale.setScalar(1);
@@ -6207,7 +6288,10 @@ export class SanctuaryPhysicsWorld {
 
         driveBone('pelvis', inst.bones.hips, true);
         driveBone('torso', inst.bones.spine ?? inst.bones.chest, true);
-        if (inst.bones.chest && inst.bones.chest !== inst.bones.spine) {
+        if (inst.bones.spine && inst.bones.chest && inst.bones.chest !== inst.bones.spine) {
+          // No body drives a separate chest bone, and the breathing overlay below multiplies
+          // onto it. Reset it first or that rotation accumulates on every frame.
+          if (inst.restChestLocalQuat) inst.bones.chest.quaternion.copy(inst.restChestLocalQuat);
           inst.bones.chest.updateMatrixWorld(true);
         }
         if (inst.bones.upperChest && inst.restUpperChestLocalQuat) {
@@ -7195,6 +7279,13 @@ export class SanctuaryPhysicsWorld {
           const targetLen = cb.boneLen * inst.scale;
           _clothRestTipW.copy(_clothCurPos).addScaledVector(_clothRestW, targetLen);
 
+          // The authored shape already hangs correctly in its rest orientation, so gravity
+          // fades in with tilt: none at the bind orientation, full strength from 90 degrees.
+          _clothRestDownW.copy(cb.restDownLocal).applyQuaternion(_tmpParentWorldQ);
+          const gravityLoad = 1 - THREE.MathUtils.clamp(-_clothRestDownW.y, 0, 1);
+
+          // Measure the jump before the velocity clamp below, which would hide a teleport
+          const rootDelta = _clothCurPos.distanceTo(cb.prevRootPosW);
           // Track true bone root velocity so hair/cloth stay calm when stationary and react naturally to movement
           _clothRootVel.subVectors(_clothCurPos, cb.prevRootPosW).multiplyScalar(invDt);
           cb.prevRootPosW.copy(_clothCurPos);
@@ -7212,7 +7303,7 @@ export class SanctuaryPhysicsWorld {
               grabbing: grabbingCloth,
               tipDistance,
             }) ||
-            shouldResetClothRootVelocity(_clothRootVel.length() * dt, inst.scale, grabbingCloth)
+            shouldResetClothRootVelocity(rootDelta, inst.scale, grabbingCloth)
           ) {
             cb.tipPosW.copy(_clothRestTipW);
             cb.tipVelW.set(0, 0, 0);
@@ -7248,7 +7339,7 @@ export class SanctuaryPhysicsWorld {
               _clothAccel
                 .subVectors(_clothRestTipW, cb.tipPosW)
                 .multiplyScalar(cb.stiffness)
-                .addScaledVector(THREE.Object3D.DEFAULT_UP, -9.81 * cb.gravityScale)
+                .addScaledVector(THREE.Object3D.DEFAULT_UP, -9.81 * cb.gravityScale * gravityLoad)
                 .addScaledVector(cb.tipVelW, -cb.damping)
                 .addScaledVector(_clothRootVel, lagFactor);
               _clothAccel.x += wakeX;
@@ -7277,8 +7368,8 @@ export class SanctuaryPhysicsWorld {
                     colBody.position.y,
                     colBody.position.z
                   );
-                  const minR =
-                    (colKey === 'head'
+                  const colliderR =
+                    colKey === 'head'
                       ? 0.114
                       : colKey === 'torso'
                         ? 0.146
@@ -7290,7 +7381,8 @@ export class SanctuaryPhysicsWorld {
                               ? 0.056
                               : colKey === 'leftShin' || colKey === 'rightShin'
                                 ? 0.072
-                                : 0.095) * inst.scale;
+                                : 0.095;
+                  const minR = Math.min(colliderR, cb.restColliderClearance[ck]) * inst.scale;
                   const distSq = cb.tipPosW.distanceToSquared(_clothColCenter);
                   if (distSq > 1e-6 && distSq < minR * minR) {
                     const dist = Math.sqrt(distSq);
@@ -8139,15 +8231,23 @@ function extractSecondaryClothBones(
 ): SecondaryClothBone[] {
   const excluded = new Set<THREE.Object3D>();
   Object.values(mapped).forEach((b) => {
-    if (b) excluded.add(b);
+    // Every ancestor of a humanoid bone carries part of the ragdoll, whatever it is called
+    // (e.g. "Abdomen", "Belly"). Swinging one as cloth would fight ragdoll synchronization.
+    let node: THREE.Object3D | null = b;
+    while (node && node !== root) {
+      excluded.add(node);
+      node = node.parent;
+    }
   });
 
   const vrmMgr = vrm?.springBoneManager as
-    | { joints?: Set<{ bone?: THREE.Object3D }> }
+    | { joints?: Set<{ bone?: THREE.Object3D; child?: THREE.Object3D | null }> }
     | undefined;
   if (vrmMgr?.joints) {
     vrmMgr.joints.forEach((j) => {
       if (j.bone) excluded.add(j.bone);
+      // VRM 1.0 chains end in a tail node that is only ever a joint's child
+      if (j.child) excluded.add(j.child);
     });
   }
 
@@ -8385,6 +8485,8 @@ function extractSecondaryClothBones(
       maxAngle: params.maxAngle,
       gravityScale: params.gravityScale,
       kind,
+      restDownLocal: new THREE.Vector3(0, -1, 0).applyQuaternion(invParentQ),
+      restColliderClearance: new Float32Array(CLOTH_COLLIDE_KEYS.length).fill(Infinity),
     });
   }
 
