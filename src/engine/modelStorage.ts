@@ -3923,6 +3923,26 @@ function attachExtraModelToPrimary(
     matchedPairs = rawMatchedPairs;
   }
 
+  // Paired VRoid exports from the same character already share the same rest
+  // rig and world-space landmarks. Preserve their authored transforms instead
+  // of running generic add-on alignment and pose baking on an already aligned rig.
+  const canonicalPairErrors: number[] = [];
+  const rigPrimaryPoint = new THREE.Vector3();
+  const rigExtraPoint = new THREE.Vector3();
+  for (const pair of matchedPairs) {
+    if (!isCanonicalHumanoidBoneKey(normalizeBoneKey(pair.prim.name))) continue;
+    pair.prim.getWorldPosition(rigPrimaryPoint);
+    pair.extra.getWorldPosition(rigExtraPoint);
+    canonicalPairErrors.push(rigPrimaryPoint.distanceTo(rigExtraPoint));
+  }
+  const sortedRigErrors = [...canonicalPairErrors].sort((a, b) => a - b);
+  const medianRigError = sortedRigErrors.length
+    ? sortedRigErrors[Math.floor(sortedRigErrors.length / 2)]
+    : Infinity;
+  const maxRigError = sortedRigErrors.length ? sortedRigErrors[sortedRigErrors.length - 1] : Infinity;
+  const sharedRigAlreadyAligned =
+    canonicalPairErrors.length >= 12 && medianRigError <= 0.008 && maxRigError <= 0.025;
+
   // Detect whether extraRoot is a head/hair/face add-on so we anchor onto Head when appropriate
   let hasHeadLikeMesh = false;
   let hasLowerBodyMesh = false;
@@ -3940,7 +3960,7 @@ function attachExtraModelToPrimary(
   const isHeadAddon = hasHeadLikeMesh && !hasLowerBodyMesh;
 
   // 1) Align extraRoot scale, character-basis orientation & anchor position 1:1
-  if (matchedPairs.length >= 2) {
+  if (matchedPairs.length >= 2 && !sharedRigAlreadyAligned) {
     // Prioritize canonical landmarks so finger/hair bone floods don't push torso/head landmarks past sample limit
     const spanSample = [
       ...matchedPairs.filter((p) =>
@@ -4025,7 +4045,7 @@ function attachExtraModelToPrimary(
     anchor.extra.getWorldPosition(extraP);
     extraRoot.position.add(primP.sub(extraP));
     extraRoot.updateMatrixWorld(true);
-  } else if (matchedPairs.length === 1) {
+  } else if (matchedPairs.length === 1 && !sharedRigAlreadyAligned) {
     // Single-bone add-on (e.g. Hair.fbx / Head.fbx / Glasses sharing only Head bone): normalize cm->m reliably
     const anchor = matchedPairs[0];
     const extraBox = new THREE.Box3().setFromObject(extraRoot);
@@ -4065,7 +4085,7 @@ function attachExtraModelToPrimary(
     anchor.extra.getWorldPosition(extraP);
     extraRoot.position.add(primP.sub(extraP));
     extraRoot.updateMatrixWorld(true);
-  } else {
+  } else if (!sharedRigAlreadyAligned) {
     // Rigid prop/hair/hat with zero matched bones
     const extraBox = new THREE.Box3().setFromObject(extraRoot);
     const extraSize = extraBox.getSize(new THREE.Vector3());
@@ -4089,6 +4109,15 @@ function attachExtraModelToPrimary(
       extraRoot.position.add(anchorPos.sub(scaledCenter));
       extraRoot.updateMatrixWorld(true);
     }
+  }
+
+  if (sharedRigAlreadyAligned) {
+    logDiagnostic('info', 'model-merge', 'Paired VRM shared rest rig preserved without transform rebake', {
+      secondaryModel: extraName,
+      canonicalMatchedBoneCount: canonicalPairErrors.length,
+      medianLandmarkErrorMeters: medianRigError,
+      maxLandmarkErrorMeters: maxRigError,
+    });
   }
 
   // Filter matched secondary non-humanoid bones: only keep shared secondary bones that actually align near primary's position
@@ -4161,7 +4190,7 @@ function attachExtraModelToPrimary(
   const segDelta = new THREE.Quaternion();
   const newWorldQ = new THREE.Quaternion();
 
-  for (const [startRe, endRe] of poseSegments) {
+  if (!sharedRigAlreadyAligned) for (const [startRe, endRe] of poseSegments) {
     const segStart = matchedPairs.find((p) =>
       startRe.test(normalizeBoneKey(p.prim.name))
     );
