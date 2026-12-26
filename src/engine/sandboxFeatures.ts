@@ -13,9 +13,9 @@ export function clampChestScale(value: number): number {
   return Math.max(CHEST_SCALE_MIN, Math.min(CHEST_SCALE_MAX, value));
 }
 
-/** Sleep and motion-with-gravity both use the dynamic ragdoll solver. */
+/** Sleep and Awake are the two dynamic ragdoll states. Motion modes remain pose-driven. */
 export function usesDynamicRagdoll(mode: CharacterPhysicsMode): boolean {
-  return mode === 'sleep' || mode === 'motion_gravity';
+  return mode === 'sleep' || mode === 'awake';
 }
 
 /** Facial sleep closes gaze tracking. Other modes keep the eyes available. */
