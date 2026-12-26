@@ -26,6 +26,7 @@ import {
   updateUnityPackageSelection,
 } from './engine/modelStorage';
 import { downloadDiagnosticsBundle, logDiagnostic } from './engine/diagnostics';
+import { getBuildIdentitySnapshot } from './engine/buildIdentity';
 import {
   ImportedModelSummary,
   INITIAL_ROOM_STATE,
@@ -390,9 +391,28 @@ export default function App() {
   };
 
   const inSession = xrStatus.activeMode !== 'none';
+  const [buildIdentity, setBuildIdentity] = useState(() => getBuildIdentitySnapshot());
+
+  useEffect(() => {
+    const refresh = () => setBuildIdentity(getBuildIdentitySnapshot());
+    refresh();
+    const timer = window.setInterval(refresh, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-[#0e1017]">
+      <div
+        className="pointer-events-none fixed bottom-3 left-3 z-50 max-w-[min(92vw,34rem)] rounded-md border border-white/15 bg-[#0d1019]/88 px-2.5 py-1.5 font-mono text-[10px] leading-4 text-slate-200 shadow-lg"
+        data-testid="build-identity-badge"
+      >
+        <div>build {buildIdentity.commit}</div>
+        <div className="text-slate-400">
+          {buildIdentity.subsystems.length > 0
+            ? buildIdentity.subsystems.join(' · ')
+            : 'booting'}
+        </div>
+      </div>
       <SanctuaryViewport
         ref={viewportRef}
         library={library}

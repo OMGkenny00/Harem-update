@@ -30,6 +30,13 @@ import {
   stepSoftBodyPhysics,
 } from './softBodyPhysics';
 import { refreshAvatarSkeletons } from './pairedBodyMask';
+import { markSubsystemInitialized } from './buildIdentity';
+import {
+  MAX_JOINT_CORRECTION_RAD,
+  isFiniteQuaternion,
+  logSanityRefusal,
+  shouldRefuseBoneDrive,
+} from './geometrySanity';
 import {
   clampCharacterScale,
   clampChestScale,
@@ -713,6 +720,51 @@ export class SanctuaryPhysicsWorld {
     });
 
     this.rebuildEnvironmentColliders('loft');
+    markSubsystemInitialized('physics');
+    markSubsystemInitialized('ragdoll');
+    markSubsystemInitialized('mr-grounding');
+  }
+
+  private applyGuardedBoneQuaternion(
+    inst: PhysicsCharacterInstance,
+    bone: THREE.Object3D,
+    nextLocalQuat: THREE.Quaternion,
+    updateDescendants: boolean,
+    label: string
+  ): void {
+    if (!isFiniteQuaternion(nextLocalQuat)) {
+      logSanityRefusal('ragdoll', 'Refused exploding bone transform correction', {
+        instanceId: inst.instanceId,
+        modelId: inst.modelId,
+        bone: bone.name || label,
+        reason: 'non-finite bone quaternion',
+      });
+      return;
+    }
+    const decision = shouldRefuseBoneDrive(bone, nextLocalQuat, inst.scale);
+    if (decision.refuse) {
+      logSanityRefusal('ragdoll', 'Refused exploding bone transform correction', {
+        instanceId: inst.instanceId,
+        modelId: inst.modelId,
+        bone: bone.name || label,
+        reason: decision.reason,
+        angleJumpRad: Number(decision.angleJumpRad.toFixed(3)),
+        displacement: Number(decision.displacement.toFixed(3)),
+      });
+      return;
+    }
+    bone.quaternion.copy(nextLocalQuat);
+    if (bone.parent) {
+      if (updateDescendants) {
+        bone.updateMatrixWorld(true);
+      } else {
+        bone.updateMatrix();
+        bone.matrixWorld.multiplyMatrices(bone.parent.matrixWorld, bone.matrix);
+      }
+    } else {
+      bone.updateMatrix();
+      bone.matrixWorld.copy(bone.matrix);
+    }
   }
 
   public setGrabBehavior(behavior: GrabBehavior): void {
@@ -4593,6 +4645,15 @@ export class SanctuaryPhysicsWorld {
 
         const errAngle = 2 * Math.acos(Math.min(1, _jQ_Err.w));
         if (!Number.isFinite(errAngle) || errAngle <= 0.03) continue;
+        if (errAngle > MAX_JOINT_CORRECTION_RAD) {
+          logSanityRefusal('ragdoll-joints', 'Refused extreme angular joint limit correction', {
+            instanceId: inst.instanceId,
+            modelId: inst.modelId,
+            joint: `${jl.partA}->${jl.partB}`,
+            correctionDegrees: Number((errAngle * 180 / Math.PI).toFixed(1)),
+          });
+          continue;
+        }
         if (errAngle > 0.15) {
           const now = Date.now();
           const previous = _lastJointCorrectionLogAt.get(inst.instanceId) ?? 0;
@@ -6137,17 +6198,10 @@ export class SanctuaryPhysicsWorld {
           if (bone.parent) {
             bone.parent.getWorldQuaternion(_tmpParentWorldQ);
             _tmpInvParentQ.copy(_tmpParentWorldQ).invert();
-            bone.quaternion.copy(_tmpInvParentQ).multiply(_tmpQuat);
-            if (updateDescendants) {
-              bone.updateMatrixWorld(true);
-            } else {
-              bone.updateMatrix();
-              bone.matrixWorld.multiplyMatrices(bone.parent.matrixWorld, bone.matrix);
-            }
+            _tmpDeltaQuat.copy(_tmpInvParentQ).multiply(_tmpQuat);
+            this.applyGuardedBoneQuaternion(inst, bone, _tmpDeltaQuat, updateDescendants, partKey);
           } else {
-            bone.quaternion.copy(_tmpQuat);
-            bone.updateMatrix();
-            bone.matrixWorld.copy(bone.matrix);
+            this.applyGuardedBoneQuaternion(inst, bone, _tmpQuat, updateDescendants, partKey);
           }
         };
 
@@ -6313,18 +6367,9 @@ export class SanctuaryPhysicsWorld {
             bone.parent.getWorldQuaternion(_tmpParentWorldQ);
             _tmpInvParentQ.copy(_tmpParentWorldQ).invert();
             _tmpQuat.premultiply(_tmpInvParentQ);
-            bone.quaternion.slerp(_tmpQuat, lerpAlpha);
-            if (updateDescendants) {
-              bone.updateMatrixWorld(true);
-            } else {
-              bone.updateMatrix();
-              bone.matrixWorld.multiplyMatrices(bone.parent.matrixWorld, bone.matrix);
-            }
-          } else {
-            bone.quaternion.slerp(_tmpQuat, lerpAlpha);
-            bone.updateMatrix();
-            bone.matrixWorld.copy(bone.matrix);
           }
+          _tmpDeltaQuat.copy(bone.quaternion).slerp(_tmpQuat, lerpAlpha);
+          this.applyGuardedBoneQuaternion(inst, bone, _tmpDeltaQuat, updateDescendants, partKey);
         };
 
         // Helper for distal/secondary articulation bones (clavicles, neck, wrists, ankles)

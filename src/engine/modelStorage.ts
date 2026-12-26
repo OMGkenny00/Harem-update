@@ -19,6 +19,7 @@ import {
   refreshPairedBodyMaskFromMeshes,
 } from './pairedBodyMask';
 import { sanitizeAvatarMaterials } from './avatarMaterials';
+import { prepareAvatarRuntimeGeometry } from './mrRuntime';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { TGALoader } from 'three/addons/loaders/TGALoader.js';
 import {
@@ -5657,6 +5658,10 @@ export async function loadAvatarFromRecord(
   // Final unified non-overlap pass: guarantee only ONE winning outfit/hair layer stays visible on top while keeping conflicting outfits toggleable!
   resolveOverlappingMergedLayers(innerRoot, activeSet, hiddenSet, vrcDefaultOffSet);
   sanitizeAvatarMaterials(innerRoot);
+  // Optimize unused vertices and combine skeletons BEFORE paired masks clone
+  // geometry. Doing this later rebinds meshes with identity matrices and can
+  // drop bones that only hidden clothing-cut triangles still reference.
+  prepareAvatarRuntimeGeometry(innerRoot);
   buildPairedBodyMasks(innerRoot);
   applyPairedBodyMaskForRoot(innerRoot);
 

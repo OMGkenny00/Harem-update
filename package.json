@@ -26,7 +26,10 @@
     "test:multi-mask": "tsx tests/multiCharacterMask.test.ts",
     "test:mr-grounding": "tsx tests/mrGrounding.test.ts",
     "test:mr-placement": "tsx tests/mrPlacement.test.ts",
-    "test": "npm run test:vrcfury && npm run test:rig && npm run test:selection && npm run test:report && npm run test:fbx && npm run test:fbx-loader && tsx tests/diagnosticsFrameTiming.test.ts && npm run test:paired-mask && npm run test:scene && npm run test:depth && npm run test:grounding && npm run test:scale && npm run test:grab && npm run test:vr-panel && npm run test:presence && npm run test:multi-mask && npm run test:mr-grounding && npm run test:mr-placement"
+    "test:vrm-optimize": "tsx tests/vrmOptimizeSafety.test.ts",
+    "test:sanity": "tsx tests/geometrySanityGuards.test.ts",
+    "test:build-id": "tsx tests/buildIdentity.test.ts",
+    "test": "npm run test:vrcfury && npm run test:rig && npm run test:selection && npm run test:report && npm run test:fbx && npm run test:fbx-loader && tsx tests/diagnosticsFrameTiming.test.ts && npm run test:paired-mask && npm run test:scene && npm run test:depth && npm run test:grounding && npm run test:scale && npm run test:grab && npm run test:vr-panel && npm run test:presence && npm run test:multi-mask && npm run test:mr-grounding && npm run test:mr-placement && npm run test:vrm-optimize && npm run test:sanity && npm run test:build-id"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
