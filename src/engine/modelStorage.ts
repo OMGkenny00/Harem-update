@@ -5039,7 +5039,7 @@ export async function loadAvatarFromRecord(
         }).morphTargetDictionary ?? {};
         const morphNames = Object.keys(morphDictionary);
         const positionMorphCount = geometry?.morphAttributes?.position?.length ?? 0;
-        const groups = geometry?.groups?.map((group) => ({
+        const groups = geometry?.groups?.map((group: { materialIndex: number; start: number; count: number }) => ({
           materialIndex: group.materialIndex,
           start: group.start,
           count: group.count,
