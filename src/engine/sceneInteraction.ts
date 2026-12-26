@@ -1,4 +1,10 @@
 import * as THREE from 'three';
+import {
+  floorFallbackHit,
+  raycastSupportSurface,
+  resolveGroundingHit,
+  type GroundingHit,
+} from './sceneMeshGrounding';
 
 export const MAX_SPAWNED_CHARACTERS = 6;
 
@@ -22,20 +28,29 @@ export function classifySurfaceNormal(normal: THREE.Vector3): SceneSurfaceHit['k
   return 'floor';
 }
 
+function toSceneHit(hit: GroundingHit): SceneSurfaceHit {
+  return {
+    point: hit.point,
+    normal: hit.normal,
+    kind: hit.kind === 'floor' && hit.point.y > 0.1 ? 'furniture' : hit.kind,
+  };
+}
+
 export function pickSurfaceUnderPoint(
   origin: THREE.Vector3,
   colliders: THREE.Object3D[],
-  maxDistance = 3.5
+  maxDistance = 3.5,
+  sceneMeshes: THREE.Object3D[] = []
 ): SceneSurfaceHit | null {
+  const fromY = origin.y + 1.4;
+  const meshHit = raycastSupportSurface(sceneMeshes, origin.x, origin.z, fromY, maxDistance);
+  if (meshHit) return toSceneHit(meshHit);
+
   if (colliders.length === 0) {
-    return {
-      point: new THREE.Vector3(origin.x, 0, origin.z),
-      normal: new THREE.Vector3(0, 1, 0),
-      kind: 'floor',
-    };
+    return toSceneHit(floorFallbackHit(origin.x, origin.z));
   }
   const raycaster = new THREE.Raycaster(
-    new THREE.Vector3(origin.x, origin.y + 1.4, origin.z),
+    new THREE.Vector3(origin.x, fromY, origin.z),
     new THREE.Vector3(0, -1, 0),
     0,
     maxDistance
@@ -43,11 +58,14 @@ export function pickSurfaceUnderPoint(
   const hits = raycaster.intersectObjects(colliders, true);
   const hit = hits.find((entry) => entry.face);
   if (!hit || !hit.face) {
-    return {
-      point: new THREE.Vector3(origin.x, 0, origin.z),
-      normal: new THREE.Vector3(0, 1, 0),
-      kind: 'floor',
-    };
+    return toSceneHit(
+      resolveGroundingHit({
+        x: origin.x,
+        z: origin.z,
+        fromY,
+        meshes: sceneMeshes,
+      })
+    );
   }
   const normal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize();
   return {

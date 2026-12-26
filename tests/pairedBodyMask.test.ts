@@ -169,8 +169,10 @@ function setup() {
 }
 
 {
-  assert.equal(clampCharacterScale(0.1), 0.25);
-  assert.equal(clampCharacterScale(2), 1.4);
+  assert.equal(clampCharacterScale(0.1), 0.1);
+  assert.equal(clampCharacterScale(0.01), 0.08);
+  assert.equal(clampCharacterScale(2), 2);
+  assert.equal(clampCharacterScale(4), 2.8);
   assert.equal(clampChestScale(0.2), 0.7);
   assert.equal(usesDynamicRagdoll('sleep'), true);
   assert.equal(usesDynamicRagdoll('awake'), true);
