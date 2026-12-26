@@ -3504,20 +3504,40 @@ function applyPairedBodyMaskForRoot(root: THREE.Group): void {
   // When the secondary VRoid export contains its own pre-cut skin body, use
   // that exact body while any paired garment is visible. This preserves the
   // creator-authored garment cutouts instead of trying to reconstruct them.
-  if (pairedCutBodies.length > 0) {
-    const clothingIsActive = visibleGarments.length > 0;
+  // Only swap to a pre-cut renderer when it contains usable skinned geometry.
+  // Some VRoid exports retain an empty/disabled renderer shell; hiding the
+  // primary body for such a shell makes the entire avatar disappear.
+  const usablePrecutBodies = pairedCutBodies.filter((body) => {
+    const position = body.geometry.getAttribute('position');
+    const indexCount = body.geometry.index?.count ?? position?.count ?? 0;
+    return Boolean(position && position.count >= 3 && indexCount >= 3 && body.skeleton?.bones?.length);
+  });
+  const clothingIsActive = visibleGarments.length > 0;
+  if (usablePrecutBodies.length > 0) {
     for (const body of bodies) {
       if (body.userData.__sanctuaryOriginalPairedBodyVisible === undefined) {
         body.userData.__sanctuaryOriginalPairedBodyVisible = body.visible;
       }
       body.visible = Boolean(body.userData.__sanctuaryOriginalPairedBodyVisible) && !clothingIsActive;
     }
-    for (const body of pairedCutBodies) {
-      if (body.userData.__sanctuaryOriginalPairedCutBodyVisible === undefined) {
-        body.userData.__sanctuaryOriginalPairedCutBodyVisible = body.visible;
-      }
-      body.visible = Boolean(body.userData.__sanctuaryOriginalPairedCutBodyVisible) && clothingIsActive;
+    for (const body of usablePrecutBodies) {
+      body.visible = clothingIsActive;
+      body.frustumCulled = false;
+      if (!body.geometry.boundingSphere) body.geometry.computeBoundingSphere();
     }
+    for (const body of pairedCutBodies) {
+      if (!usablePrecutBodies.includes(body)) body.visible = false;
+    }
+  } else {
+    // Safe fallback: never hide the primary body if the paired export did not
+    // provide a usable pre-cut renderer.
+    for (const body of bodies) {
+      if (body.userData.__sanctuaryOriginalPairedBodyVisible === undefined) {
+        body.userData.__sanctuaryOriginalPairedBodyVisible = body.visible;
+      }
+      body.visible = Boolean(body.userData.__sanctuaryOriginalPairedBodyVisible);
+    }
+    for (const body of pairedCutBodies) body.visible = false;
   }
 
   const visibleShoes = visibleGarments.some((garment) =>
