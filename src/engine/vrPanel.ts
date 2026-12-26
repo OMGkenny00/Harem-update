@@ -27,6 +27,7 @@ import {
   type VrPanelRuntimeState,
 } from './vrPanelState';
 import { MAX_SPAWNED_CHARACTERS } from './sceneInteraction';
+import { formatBuildIdentityBadge, markSubsystemInitialized } from './buildIdentity';
 
 export type VrMenuTab = 'spawn' | 'toggles' | 'physics' | 'room';
 
@@ -154,6 +155,7 @@ function describeToggleTargets(item: ModelToggleItem): string {
 export function createVrLeftHandMenu(
   callbacks: VrPanelCallbacks
 ): VrLeftHandMenu {
+  markSubsystemInitialized('vr-panel');
   const canvas = document.createElement('canvas');
   canvas.width = 1024;
   canvas.height = 680;
@@ -421,6 +423,10 @@ export function createVrLeftHandMenu(
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillText('Left Hand Menu', 28, 42);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '600 12px "Plus Jakarta Sans", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(formatBuildIdentityBadge(), 28, 64);
 
     if (statusText) {
       ctx.fillStyle = 'rgba(14, 165, 233, 0.26)';

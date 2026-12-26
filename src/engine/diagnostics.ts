@@ -372,6 +372,7 @@ export function startDiagnostics(): void {
   logDiagnostic('info', 'startup', 'Diagnostic session started', {
     sessionId: activeSession.id,
     appVersion: import.meta.env?.VITE_APP_VERSION ?? 'unknown',
+    gitCommit: typeof __SANCTUARY_GIT_COMMIT__ === 'string' ? __SANCTUARY_GIT_COMMIT__ : 'unknown',
   });
   startPerformanceSampler();
   void flushDiagnostics();

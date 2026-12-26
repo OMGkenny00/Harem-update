@@ -1,5 +1,14 @@
 import * as THREE from 'three';
 import { VRMUtils, type VRM } from '@pixiv/three-vrm';
+import { logDiagnostic } from './diagnostics';
+import { markSubsystemInitialized } from './buildIdentity';
+
+type SavedBindState = {
+  mesh: THREE.SkinnedMesh;
+  bindMode: THREE.SkinnedMesh['bindMode'];
+  bindMatrix: THREE.Matrix4;
+  bindMatrixInverse: THREE.Matrix4;
+};
 
 export function clampPhysicsDelta(delta: number): number {
   return Math.min(Math.max(0, delta), 1 / 30);
@@ -40,18 +49,100 @@ export function rankCharactersByDistance(
   return result;
 }
 
-export function optimizeVrmForMr(root: THREE.Object3D, vrm: VRM | null): void {
-  try {
-    VRMUtils.removeUnnecessaryVertices(root);
-    VRMUtils.combineSkeletons(root);
-  } catch {
-    // Imported outfits can keep helper nodes that the optimizer cannot rewrite.
+function collectSkinnedMeshes(root: THREE.Object3D): THREE.SkinnedMesh[] {
+  const meshes: THREE.SkinnedMesh[] = [];
+  root.traverse((obj) => {
+    if ((obj as THREE.SkinnedMesh).isSkinnedMesh) meshes.push(obj as THREE.SkinnedMesh);
+  });
+  return meshes;
+}
+
+export function avatarHasPairedBodyMasks(root: THREE.Object3D): boolean {
+  let found = false;
+  root.traverse((obj) => {
+    if (found) return;
+    if (obj.userData?.__sanctuaryPairedBodyMask || obj.userData?.__sanctuaryPairedMaskRoot) {
+      found = true;
+    }
+  });
+  return found;
+}
+
+function captureBindState(root: THREE.Object3D): SavedBindState[] {
+  return collectSkinnedMeshes(root).map((mesh) => ({
+    mesh,
+    bindMode: mesh.bindMode,
+    bindMatrix: mesh.bindMatrix.clone(),
+    bindMatrixInverse: mesh.bindMatrixInverse.clone(),
+  }));
+}
+
+function restoreBindState(saved: SavedBindState[]): void {
+  for (const entry of saved) {
+    entry.mesh.bindMode = entry.bindMode;
+    entry.mesh.bindMatrix.copy(entry.bindMatrix);
+    entry.mesh.bindMatrixInverse.copy(entry.bindMatrixInverse);
   }
-  void vrm;
+}
+
+function disableSkinnedFrustumCulling(root: THREE.Object3D): void {
   root.traverse((obj) => {
     const mesh = obj as THREE.SkinnedMesh;
     if (mesh.isSkinnedMesh) mesh.frustumCulled = false;
   });
+}
+
+/**
+ * Combine skeletons without letting three-vrm overwrite each mesh bind matrix
+ * with identity. Identity rebinds explode VRM0 / centered / FBX avatars.
+ */
+export function combineSkeletonsPreservingBinds(root: THREE.Object3D): void {
+  const saved = captureBindState(root);
+  VRMUtils.combineSkeletons(root);
+  restoreBindState(saved);
+}
+
+/**
+ * Load-time optimization. Must run before paired body masks so later clothing
+ * toggles can restore the complete vertex set and remapped skin indices.
+ */
+export function prepareAvatarRuntimeGeometry(root: THREE.Object3D): void {
+  if (root.userData.__sanctuaryRuntimeGeometryPrepared) {
+    disableSkinnedFrustumCulling(root);
+    return;
+  }
+  if (avatarHasPairedBodyMasks(root)) {
+    logDiagnostic('warning', 'model-fit', 'Skipped runtime geometry rewrite because paired body masks already exist', {
+      root: root.name,
+    });
+    disableSkinnedFrustumCulling(root);
+    return;
+  }
+  try {
+    VRMUtils.removeUnnecessaryVertices(root);
+    combineSkeletonsPreservingBinds(root);
+    root.userData.__sanctuaryRuntimeGeometryPrepared = true;
+    markSubsystemInitialized('paired-masks');
+  } catch (error) {
+    logDiagnostic('warning', 'model-fit', 'Runtime geometry optimization failed; leaving authored skinning intact', {
+      root: root.name,
+      error: String(error),
+    });
+  }
+  disableSkinnedFrustumCulling(root);
+}
+
+export function optimizeVrmForMr(root: THREE.Object3D, vrm: VRM | null): void {
+  void vrm;
+  // Spawn must never rewrite geometry or skeletons. PR #60 ran
+  // removeUnnecessaryVertices + combineSkeletons after paired masks, which
+  // disposed masked buffers, dropped bones used only by hidden body triangles,
+  // and rebound every SkinnedMesh with an identity bind matrix.
+  if (avatarHasPairedBodyMasks(root) || root.userData.__sanctuaryRuntimeGeometryPrepared) {
+    disableSkinnedFrustumCulling(root);
+    return;
+  }
+  prepareAvatarRuntimeGeometry(root);
 }
 
 export class SecondaryMotionClock {

@@ -48,6 +48,7 @@ import {
 import { DEFAULT_VR_PANEL_RUNTIME, type VrPanelRuntimeState } from '../engine/vrPanelState';
 import { createVrLeftHandMenu, VrLeftHandMenu } from '../engine/vrPanel';
 import { logDiagnostic } from '../engine/diagnostics';
+import { markSubsystemInitialized } from '../engine/buildIdentity';
 import {
   CharacterPhysicsMode,
   ImportedModelRecord,
@@ -1041,6 +1042,7 @@ export const SanctuaryViewport = forwardRef<
     const maxAnisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
     const roomBundle = createRoomsAndLighting(scene, isSoftwareGl, maxAnisotropy);
     const physics = new SanctuaryPhysicsWorld();
+    markSubsystemInitialized('depth-occlusion');
     const mrAnchors = new MrAnchorPinning();
     const mrLighting = new MrEstimatedLighting(renderer, scene, {
       keyLight: roomBundle.keyLight,

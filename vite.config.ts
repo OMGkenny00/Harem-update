@@ -1,11 +1,26 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import {execSync} from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+function readGitCommitHash(): string {
+  const fromEnv = process.env.VITE_GIT_COMMIT || process.env.GITHUB_SHA || process.env.COMMIT_SHA;
+  if (fromEnv && fromEnv.trim()) return fromEnv.trim().slice(0, 12);
+  try {
+    return execSync('git rev-parse --short=8 HEAD', {encoding: 'utf8'}).trim();
+  } catch {
+    return 'unknown';
+  }
+}
+
 export default defineConfig(() => {
   return {
+    define: {
+      __SANCTUARY_GIT_COMMIT__: JSON.stringify(readGitCommitHash()),
+      __SANCTUARY_BUILD_TIME__: JSON.stringify(new Date().toISOString()),
+    },
     plugins: [
       react(),
       tailwindcss(),

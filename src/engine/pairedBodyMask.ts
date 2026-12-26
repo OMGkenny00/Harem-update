@@ -1,5 +1,12 @@
 import * as THREE from 'three';
 import { logDiagnostic } from './diagnostics';
+import { markSubsystemInitialized } from './buildIdentity';
+import {
+  geometryIndicesAreSane,
+  logSanityRefusal,
+  shouldRefuseBodyMask,
+  skeletonBonesAreFinite,
+} from './geometrySanity';
 
 export type PairedBodyMaskState = {
   originalGeometry: THREE.BufferGeometry;
@@ -71,6 +78,12 @@ function triangleCount(geometry: THREE.BufferGeometry): number {
 function restorePairedBodyGeometry(body: THREE.SkinnedMesh): void {
   const state = body.userData.__sanctuaryPairedBodyMask as PairedBodyMaskState | undefined;
   if (!state) return;
+  if (!state.originalGeometry?.getAttribute('position')) {
+    logSanityRefusal('model-fit', 'Paired body mask restore refused because original geometry is missing', {
+      body: body.name,
+    });
+    return;
+  }
   if (body.geometry !== state.originalGeometry) body.geometry = state.originalGeometry;
   if (state.maskedGeometry) {
     state.maskedGeometry.dispose();
@@ -101,6 +114,12 @@ function refreshMaskSkeletons(meshes: THREE.SkinnedMesh[]): void {
   for (const mesh of meshes) {
     mesh.updateMatrixWorld(true);
     if (mesh.skeleton && !seen.has(mesh.skeleton)) {
+      if (!skeletonBonesAreFinite(mesh.skeleton)) {
+        logSanityRefusal('model-fit', 'Skipped skeleton refresh because a bone matrix is non-finite', {
+          mesh: mesh.name,
+        });
+        continue;
+      }
       mesh.skeleton.update();
       seen.add(mesh.skeleton);
     }
@@ -113,6 +132,12 @@ export function refreshAvatarSkeletons(root: THREE.Object3D): void {
   root.traverse((obj) => {
     if (!(obj instanceof THREE.SkinnedMesh) || !obj.skeleton) return;
     if (seen.has(obj.skeleton)) return;
+    if (!skeletonBonesAreFinite(obj.skeleton)) {
+      logSanityRefusal('ragdoll', 'Skipped avatar skeleton refresh because a bone matrix is non-finite', {
+        mesh: obj.name,
+      });
+      return;
+    }
     obj.skeleton.update();
     seen.add(obj.skeleton);
   });
@@ -165,13 +190,22 @@ export function applyPairedBodyMaskForRoot(root: THREE.Group): void {
     const sourceIndex = geometry.index;
     const position = geometry.getAttribute('position');
     if (!position) continue;
+    if (!geometryIndicesAreSane(geometry)) {
+      logSanityRefusal('model-fit', 'Paired body mask refused because original geometry indices are invalid', {
+        body: body.name,
+      });
+      restorePairedBodyGeometry(body);
+      continue;
+    }
     const indexCount = sourceIndex?.count ?? position.count;
     const originalTriangles = Math.floor(indexCount / 3);
-    if (hiddenTriangles.size >= originalTriangles) {
-      logDiagnostic('warning', 'model-fit', 'Paired body mask refused to hide every body triangle', {
+    const maskDecision = shouldRefuseBodyMask(hiddenTriangles.size, originalTriangles);
+    if (maskDecision.refuse) {
+      logDiagnostic('warning', 'model-fit', 'Paired body mask refused to destroy body geometry', {
         body: body.name,
         hiddenTriangles: hiddenTriangles.size,
         originalTriangles,
+        reason: maskDecision.reason,
       });
       restorePairedBodyGeometry(body);
       continue;
@@ -204,12 +238,30 @@ export function applyPairedBodyMaskForRoot(root: THREE.Group): void {
       }
     }
 
+    if (filteredIndices.some((value) => value < 0 || value >= position.count)) {
+      logSanityRefusal('model-fit', 'Paired body mask refused because a filtered index is out of range', {
+        body: body.name,
+        filteredIndexCount: filteredIndices.length,
+        vertexCount: position.count,
+      });
+      restorePairedBodyGeometry(body);
+      continue;
+    }
+
     if (state.maskedGeometry) state.maskedGeometry.dispose();
     const masked = geometry.clone();
     masked.setIndex(new THREE.BufferAttribute(new Uint32Array(filteredIndices), 1));
     masked.clearGroups();
     filteredGroups.forEach((group) => masked.addGroup(group.start, group.count, group.materialIndex));
     masked.computeBoundingSphere();
+    if (!geometryIndicesAreSane(masked)) {
+      logSanityRefusal('model-fit', 'Paired body mask refused because the masked geometry failed a sanity check', {
+        body: body.name,
+      });
+      masked.dispose();
+      restorePairedBodyGeometry(body);
+      continue;
+    }
     body.geometry = masked;
     state.maskedGeometry = masked;
     state.lastHiddenCount = hiddenTriangles.size;
@@ -217,6 +269,7 @@ export function applyPairedBodyMaskForRoot(root: THREE.Group): void {
 }
 
 export function buildPairedBodyMasks(root: THREE.Group): void {
+  markSubsystemInitialized('paired-masks');
   root.updateMatrixWorld(true);
   const { bodies: bodyMeshes, precutBodies: precutBodyMeshes, garments: garmentMeshes } = collectMaskMeshes(root);
   if (!bodyMeshes.length || !garmentMeshes.length) return;
