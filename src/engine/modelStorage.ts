@@ -20,8 +20,11 @@ import {
   refreshPairedBodyMaskFromMeshes,
 } from './pairedBodyMask';
 import {
+  applyGarmentAlphaCutouts,
+  describeClothingRenderers,
   isPrecutSkinRenderer,
   isVrmGarmentMaterialName,
+  resolvePairedSocks,
   sanitizeAvatarMaterials,
 } from './avatarMaterials';
 import { prepareAvatarRuntimeGeometry } from './mrRuntime';
@@ -997,7 +1000,8 @@ function parseUnityPrefabs(
 
     // Detect multiple VRCAvatarDescriptor roots inside a single scene/prefab and pick ONLY the winning active root
     const descriptorRoots = new Set<string>();
-    const descBlocks = text.split(/^--- !u!114 &/m);    for (let i = 1; i < descBlocks.length; i++) {
+    const descBlocks = text.split(/^--- !u!114 &/m);
+    for (let i = 1; i < descBlocks.length; i++) {
       const blk = descBlocks[i].split(/^--- !u!/m)[0];
       if (!/(?:VRCAvatarDescriptor|expressionsMenu:|PipelineManager)/i.test(blk)) continue;
       const goRefM = blk.match(/m_GameObject:\s*\{fileID:\s*(\d+)\}/);
@@ -1996,7 +2000,8 @@ async function extractMergedUnityPackage(
     }
   }
 
-  const assetCountsByExtension: Record<string, number> = {};  for (const item of assetsByGuid.values()) {
+  const assetCountsByExtension: Record<string, number> = {};
+  for (const item of assetsByGuid.values()) {
     if (!item.pathname) continue;
     const ext = getFileExt(item.pathname) || '(no extension)';
     assetCountsByExtension[ext] = (assetCountsByExtension[ext] ?? 0) + 1;
@@ -2995,7 +3000,8 @@ async function parseSingleSubModel(
     const skinningStartedAt = performance.now();
     const skinningAudits = normalizeFbxSkinning(fbxGroup);
     logDiagnostic('info', 'model-load-performance', 'FBX skinning audit completed', {
-      isPrimary,      meshCount: skinningAudits.length,
+      isPrimary,
+      meshCount: skinningAudits.length,
       vertexCount: skinningAudits.reduce((sum, audit) => sum + audit.vertexCount, 0),
       durationMs: Number((performance.now() - skinningStartedAt).toFixed(2)),
     });
@@ -3525,6 +3531,25 @@ export {
   refreshPairedBodyMaskFromMeshes,
 } from './pairedBodyMask';
 
+/**
+ * Bind with an identity bindMatrix by moving the bind transform into the bone inverses.
+ * bone * inverse * bindMatrix is unchanged, so nothing moves. The skeleton merge that runs
+ * later rebinds every mesh with an identity bindMatrix; a transform left in bindMatrix is
+ * lost there, and the garment leaves the body by exactly that amount.
+ */
+function bindWithIdentity(
+  mesh: THREE.SkinnedMesh,
+  skeleton: THREE.Skeleton,
+  bindMatrix: THREE.Matrix4
+): void {
+  const bind = bindMatrix.clone();
+  skeleton.boneInverses.forEach((inverse) => inverse.multiply(bind));
+  mesh.bindMode = THREE.AttachedBindMode;
+  mesh.bind(skeleton, new THREE.Matrix4());
+  // Refreshes bindMatrixInverse from the mesh's own world matrix
+  mesh.updateMatrixWorld(true);
+}
+
 function attachExtraModelToPrimary(
   primaryRoot: THREE.Group,
   extraRoot: THREE.Group,
@@ -3535,6 +3560,8 @@ function attachExtraModelToPrimary(
   primaryRoot.updateMatrixWorld(true);
   extraRoot.updateMatrixWorld(true);
   const oldExtraWorldMat = extraRoot.matrixWorld.clone();
+  // Recorded before anything is filtered, so the log shows what the file really contains
+  const clothingInventory = preserveWearablesOnly ? describeClothingRenderers(extraRoot) : [];
   let removedDuplicateBodyMeshes = 0;
   let removedExactDuplicateMeshes = 0;
   const removedMeshNames: string[] = [];
@@ -3994,7 +4021,8 @@ function attachExtraModelToPrimary(
             !isWearableOutfitRegionMeshName(pm.name) &&
             !isUtilityMeshName(pm.name))
         );
-      });      const isExplicitAnatomy = isGeneralAnatomicalBaseName(mName);
+      });
+      const isExplicitAnatomy = isGeneralAnatomicalBaseName(mName);
       const extraAssetLooksLikeWearable =
         isAddonAssetPath(extraName) && !isBaseBodyAssetPath(extraName);
       const isGenericFullBodyMesh =
@@ -4412,13 +4440,9 @@ function attachExtraModelToPrimary(
     if (poseBaked || newBoneInverses.length !== newBones.length) {
       const newSkel = new THREE.Skeleton(newBones);
       newSkel.calculateInverses();
-      sm.bind(newSkel, sm.matrixWorld.clone());
+      bindWithIdentity(sm, newSkel, sm.matrixWorld);
     } else {
-      const newSkel = new THREE.Skeleton(newBones, newBoneInverses);
-      sm.bind(newSkel, preservedBindMat);
-      if (safeInvertMatrix(sm.matrixWorld, invTargetMat)) {
-        sm.bindMatrixInverse.copy(invTargetMat);
-      }
+      bindWithIdentity(sm, new THREE.Skeleton(newBones, newBoneInverses), preservedBindMat);
     }
   }
 
@@ -4428,6 +4452,34 @@ function attachExtraModelToPrimary(
     } else {
       safeAttach(rm.targetParent, rm.mesh);
     }
+  }
+
+  if (preserveWearablesOnly) {
+    const completeBody: THREE.SkinnedMesh[] = [];
+    primaryRoot.traverse((obj) => {
+      if (isCompleteBodyMesh(obj) && !obj.userData.__mergeSourceIdx) completeBody.push(obj);
+    });
+    const socks = resolvePairedSocks(skinnedMeshes, completeBody);
+    logDiagnostic(
+      socks.source === 'undetermined' ? 'warning' : 'info',
+      'model-merge',
+      'Paired clothing renderer inventory and sock source',
+      {
+        secondaryModel: extraName,
+        sockSource: socks.source,
+        sockEvidence: socks.evidence,
+        renderers: clothingInventory.map(({ mesh, ...entry }) => ({
+          ...entry,
+          decision: duplicateMeshSet.has(mesh)
+            ? 'removed'
+            : mesh.userData.__sanctuaryPairedCutBody
+              ? 'body-cut reference, never drawn'
+              : mesh.userData.__sanctuaryClothingAttachment
+                ? 'garment'
+                : 'kept, not classified as a garment',
+        })),
+      }
+    );
   }
 }
 
@@ -4993,7 +5045,8 @@ export async function loadAvatarFromRecord(
         const hasRealMap = Boolean(stdMat.map && (!stdMat.map.image || imgW > 2));
         if (stdMat.map && isLoadedPlaceholder) {
           stdMat.map.dispose();
-          stdMat.map = null;        }
+          stdMat.map = null;
+        }
 
         if (stdMat.map && hasRealMap) {
           stdMat.map.colorSpace = THREE.SRGBColorSpace;
@@ -5781,6 +5834,8 @@ export async function loadAvatarFromRecord(
 
   // Final unified non-overlap pass: guarantee only ONE winning outfit/hair layer stays visible on top while keeping conflicting outfits toggleable!
   resolveOverlappingMergedLayers(innerRoot, activeSet, hiddenSet, vrcDefaultOffSet);
+  // FBX materials carry no reliable alpha mode and are corrected by the material pass above
+  if (primaryFormat !== 'fbx') applyGarmentAlphaCutouts(innerRoot);
   sanitizeAvatarMaterials(innerRoot);
   // Optimize unused vertices and combine skeletons BEFORE paired masks clone
   // geometry. Doing this later rebinds meshes with identity matrices and can
@@ -5992,7 +6047,8 @@ export async function loadAvatarFromRecord(
     toggleKindCounts,
     toggleCategoryCounts,
     meshRegistryCount: meshesById.size,
-    blendshapeRegistryCount: blendshapesById.size,    vrmExpressionCount: vrm?.expressionManager?.expressions.length ?? 0,
+    blendshapeRegistryCount: blendshapesById.size,
+    vrmExpressionCount: vrm?.expressionManager?.expressions.length ?? 0,
     vrmSpringBoneJointCount: vrm?.springBoneManager?.joints.size ?? 0,
     controls: toggles.slice(0, 40).map((item) => ({
       id: item.id,

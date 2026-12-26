@@ -271,6 +271,18 @@ function createCoverageTest(
   };
 }
 
+/** Whether the neck or head bone has the largest influence on a vertex. */
+function isNeckVertex(mesh: THREE.SkinnedMesh, vertex: number): boolean {
+  const index = mesh.geometry.getAttribute('skinIndex');
+  const weight = mesh.geometry.getAttribute('skinWeight');
+  if (!index || !weight || !mesh.skeleton) return false;
+  let best = 0;
+  for (let k = 1; k < 4; k++) {
+    if (weight.getComponent(vertex, k) > weight.getComponent(vertex, best)) best = k;
+  }
+  return /neck|head/i.test(mesh.skeleton.bones[index.getComponent(vertex, best)]?.name ?? '');
+}
+
 function triangleCount(geometry: THREE.BufferGeometry): number {
   const index = geometry.index;
   const position = geometry.getAttribute('position');
@@ -278,9 +290,32 @@ function triangleCount(geometry: THREE.BufferGeometry): number {
   return Math.floor(count / 3);
 }
 
+/**
+ * Soft-body weights are baked onto the live geometry after the masks are built, so they can
+ * exist only on a masked copy. Without this, the next garment toggle drops them, and WebGL
+ * then feeds the shader its default attribute value, which displaces the whole skin.
+ */
+function keepAddedAttributes(body: THREE.SkinnedMesh, state: PairedBodyMaskState): void {
+  const original = state.originalGeometry;
+  const live = body.geometry;
+  const vertexCount = original?.getAttribute('position')?.count;
+  if (!live || live === original || !vertexCount) return;
+  for (const [name, attribute] of Object.entries(live.attributes)) {
+    if (!original.getAttribute(name) && attribute.count === vertexCount) {
+      original.setAttribute(name, attribute);
+    }
+  }
+}
+
+/** Socks rebuilt from a painted skin texture: a garment that shoes must also be able to hide. */
+function isPaintedSock(obj: THREE.Object3D): boolean {
+  return Boolean(obj.userData.__sanctuaryPaintedSock);
+}
+
 function restorePairedBodyGeometry(body: THREE.SkinnedMesh): void {
   const state = body.userData.__sanctuaryPairedBodyMask as PairedBodyMaskState | undefined;
   if (!state) return;
+  keepAddedAttributes(body, state);
   if (!state.originalGeometry?.getAttribute('position')) {
     logSanityRefusal('model-fit', 'Paired body mask restore refused because original geometry is missing', {
       body: body.name,
@@ -306,7 +341,10 @@ function collectMaskMeshes(root: THREE.Group): {
   root.traverse((obj) => {
     if (!(obj instanceof THREE.SkinnedMesh)) return;
     if (obj.userData.__sanctuaryPairedCutBody) precutBodies.push(obj);
-    else if (isPairedClothingMesh(obj)) garments.push(obj);
+    else if (isPairedClothingMesh(obj)) {
+      garments.push(obj);
+      if (isPaintedSock(obj)) bodies.push(obj);
+    }
     else if (isCompleteBodyMesh(obj)) bodies.push(obj);
   });
   return { bodies, precutBodies, garments };
@@ -357,6 +395,8 @@ export function applyPairedBodyMaskForRoot(root: THREE.Group): void {
   // The clothing export body is a cutout reference only. Never render it.
   for (const body of precutBodies) body.visible = false;
   for (const body of bodies) {
+    // The user's toggle owns a sock's visibility
+    if (isPaintedSock(body)) continue;
     if (body.userData.__sanctuaryOriginalPairedBodyVisible === undefined) {
       body.userData.__sanctuaryOriginalPairedBodyVisible = body.visible;
     }
@@ -378,6 +418,7 @@ export function applyPairedBodyMaskForRoot(root: THREE.Group): void {
   for (const body of bodies) {
     const state = body.userData.__sanctuaryPairedBodyMask as PairedBodyMaskState | undefined;
     if (!state) continue;
+    keepAddedAttributes(body, state);
 
     const hiddenTriangles = new Set<number>();
     for (const garment of visibleGarments) {
@@ -404,7 +445,8 @@ export function applyPairedBodyMaskForRoot(root: THREE.Group): void {
     const indexCount = sourceIndex?.count ?? position.count;
     const originalTriangles = Math.floor(indexCount / 3);
     const maskDecision = shouldRefuseBodyMask(hiddenTriangles.size, originalTriangles);
-    if (maskDecision.refuse) {
+    // Closed shoes may legitimately hide nearly all of a short sock
+    if (maskDecision.refuse && !isPaintedSock(body)) {
       logDiagnostic('warning', 'model-fit', 'Paired body mask refused to destroy body geometry', {
         body: body.name,
         hiddenTriangles: hiddenTriangles.size,
@@ -441,6 +483,12 @@ export function applyPairedBodyMaskForRoot(root: THREE.Group): void {
           materialIndex: group.materialIndex,
         });
       }
+    }
+
+    if (filteredIndices.length === 0 && isPaintedSock(body)) {
+      // Fully hidden: keep one zero-area triangle so the geometry stays valid
+      filteredIndices.push(getIndex(0), getIndex(0), getIndex(0));
+      filteredGroups.push({ start: 0, count: 3, materialIndex: groups[0].materialIndex });
     }
 
     if (filteredIndices.some((value) => value < 0 || value >= position.count)) {
@@ -670,6 +718,7 @@ export function buildPairedBodyMasks(root: THREE.Group): void {
   let invisiblePrecutTriangleCount = 0;
   let correspondence: Correspondence | null = null;
   let correspondenceMethod = 'none';
+  let correspondenceMatch: { space: 'position' | 'uv'; tolerance: number; reach: number } | null = null;
   for (const [method, space, tolerance, maxCentreDistance] of [
     ['position', 'position', 0.004 * maskScale, Infinity],
     ['uv', 'uv', 0.001, 0.12 * maskScale],
@@ -691,6 +740,7 @@ export function buildPairedBodyMasks(root: THREE.Group): void {
     if (attempt.count >= 0.5 * Math.min(reference.length, bodyTriangleTotal)) {
       correspondence = attempt;
       correspondenceMethod = method;
+      correspondenceMatch = { space, tolerance, reach: maxCentreDistance };
       break;
     }
   }
@@ -765,8 +815,19 @@ export function buildPairedBodyMasks(root: THREE.Group): void {
       ),
     ])
   );
+  // A painted sock lies exactly on the skin, so it replaces the skin triangles it was cut from
+  const sockSkin = new Map<THREE.SkinnedMesh, (MatchTriangle | null)[]>();
+  const paintedSock = garmentMeshes.find(isPaintedSock);
+  if (paintedSock && correspondenceMatch) {
+    const { space, tolerance, reach } = correspondenceMatch;
+    const match = createTriangleMatcher(readTriangles(paintedSock, space), tolerance * 0.5, reach);
+    for (const body of bodyMeshes) {
+      if (body !== paintedSock) sockSkin.set(body, readTriangles(body, space).map(match));
+    }
+  }
   let coveredTriangleCount = 0;
   let unassignedTriangleCount = 0;
+  let keptNeckTriangleCount = 0;
 
   for (const body of bodyMeshes) {
     const state = body.userData.__sanctuaryPairedBodyMask as PairedBodyMaskState;
@@ -792,7 +853,12 @@ export function buildPairedBodyMasks(root: THREE.Group): void {
       if (!readFace(body, ia, ib, ic)) continue;
 
       if (referenceBuckets.length > 0) {
+        if (paintedSock && sockSkin.get(body)?.[triangle]) {
+          addTriangleToGarment(body, paintedSock, triangle);
+          coveredTriangleCount++;
+        }
         for (const [garment, isCovered] of coverageTests) {
+          if (garment === body || (garment === paintedSock && sockSkin.has(body))) continue;
           if (
             isCovered(centroid, faceNormal) &&
             isCovered(tmpA, faceNormal) &&
@@ -813,6 +879,11 @@ export function buildPairedBodyMasks(root: THREE.Group): void {
           if (distance !== Infinity) distances.push([garment, distance]);
         }
         const closest = Math.min(...distances.map(([, distance]) => distance));
+        // The neck joins the head to the body. Hide it only under a garment that touches it.
+        if (closest > referenceDistance && isNeckVertex(body, ia)) {
+          keptNeckTriangleCount++;
+          continue;
+        }
         const covering = distances
           .filter(([, distance]) => distance <= closest + 0.02 * maskScale)
           .map(([garment]) => garment);
@@ -898,6 +969,7 @@ export function buildPairedBodyMasks(root: THREE.Group): void {
     referenceRemovedCount,
     coveredTriangleCount,
     unassignedTriangleCount,
+    keptNeckTriangleCount,
     perGarmentHiddenTriangleCounts: perGarment,
     originalTriangleCounts: bodyMeshes.map((body) => triangleCount((body.userData.__sanctuaryPairedBodyMask as PairedBodyMaskState).originalGeometry)),
     method: referenceBuckets.length > 0
