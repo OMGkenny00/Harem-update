@@ -3945,6 +3945,7 @@ function attachExtraModelToPrimary(
       // meshes positively identified as garments/accessories; do not let
       // anatomical overlap heuristics discard clothes that sit over the body.
       const discardFromClothingSource = preserveWearablesOnly && !isWearableMesh;
+      if (preserveWearablesOnly && isWearableMesh) obj.userData.__sanctuaryClothingAttachment = true;
       if (isExactNamedMeshDuplicate || isOverlappingAnatomicalDuplicate && !preserveWearablesOnly || discardFromClothingSource) {
         duplicateMeshCount++;
         duplicateMeshSet.add(obj);
@@ -4859,9 +4860,20 @@ export async function loadAvatarFromRecord(
         const isIntentionalGlass = /cornea|tear|glass|shadowplane|highlight|lens|crystal|gem/i.test(
           combinedMatObjName
         );
-        const isCutoutFeature = /lash|brow|hair|bang|fringe|lace|frill|feather|leaf|petal|net|veil/i.test(
+        const isCutoutFeature = /lash|eyeline|eyelid|brow|hair|bang|fringe|lace|frill|feather|leaf|petal|net|veil/i.test(
           combinedMatObjName
         );
+        const isEyeAlphaCutout = /lash|eyeline|eyelid/i.test(combinedMatObjName);
+        if (isMToon && isEyeAlphaCutout) {
+          const eyeMat = mat as THREE.Material & { alphaTest: number; transparent: boolean; depthWrite: boolean; alphaMode?: string; alphaCutoff?: number };
+          eyeMat.alphaTest = 0.5;
+          eyeMat.transparent = false;
+          eyeMat.depthWrite = true;
+          if ('alphaMode' in eyeMat) eyeMat.alphaMode = 'MASK';
+          if ('alphaCutoff' in eyeMat) eyeMat.alphaCutoff = 0.5;
+          eyeMat.needsUpdate = true;
+          if (/lash/i.test(combinedMatObjName)) obj.renderOrder = Math.max(obj.renderOrder, 3);
+        }
         const isSkinOrOpaqueBody =
           /(?:skin|hada|face|head|body|torso|thigh|leg|arm|hand|foot|feet|finger|ear(?!ring)|chest|breast|boob|oppai|butt|hip|mouth|teeth|tongue|lip|nail|肌|顔|体|素体)/i.test(
             combinedMatObjName
@@ -5117,6 +5129,17 @@ export async function loadAvatarFromRecord(
         );
       }
 
+      if (obj.userData.__sanctuaryClothingAttachment) {
+        obj.renderOrder = Math.max(obj.renderOrder, 2);
+        const garmentMaterials = Array.isArray(obj.material) ? obj.material : [obj.material];
+        garmentMaterials.forEach((garmentMaterial) => {
+          if (!garmentMaterial) return;
+          garmentMaterial.polygonOffset = true;
+          garmentMaterial.polygonOffsetFactor = -1;
+          garmentMaterial.polygonOffsetUnits = -1;
+          garmentMaterial.needsUpdate = true;
+        });
+      }
       const isFaceOverlay = /cornea|tear|eyelash|highlight|shadowplane/i.test(
         obj.name || ''
       );
@@ -5282,8 +5305,10 @@ export async function loadAvatarFromRecord(
       : mesh.material
         ? [mesh.material]
         : [];
-    return materials.find((material) => /(?:^|[_\s])CLOTH(?:[_\s)]|$)/i.test(material.name))
-      ?.name ?? null;
+    return materials.find((material) =>
+      /(?:^|[_\s])CLOTH(?:[_\s)]|$)/i.test(material.name) ||
+      /(?:^|[_\s])(?:SOCKS?|STOCKINGS?|GLOVES?|MITTENS?|SHOES?|BOOTS?)(?:[_\s)]|$)/i.test(material.name)
+    )?.name ?? null;
   };
 
   const getVrmClothingLabel = (materialName: string): string => {
@@ -5764,7 +5789,7 @@ export async function loadAvatarFromRecord(
       kind: item.kind,
       category: item.category,
       targetName: item.targetName,
-      targetCount: item.vrcTargets?.length ?? 0,
+      targetCount: item.kind === 'mesh' ? (meshesById.get(item.id)?.length ?? 0) : (item.vrcTargets?.length ?? 0),
     })),
   });
 
