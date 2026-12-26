@@ -5021,6 +5021,102 @@ export async function loadAvatarFromRecord(
         }
       });
 
+      // Focused VRM fit audit: preserve the imported renderer state and report
+      // the exact eyelash alpha pipeline plus body/garment geometry capabilities.
+      const auditMeshName = obj.name || '';
+      const auditMaterialNames = mats.filter(Boolean).map((mat) => mat.name || '');
+      const isEyeCutoutMesh = /lash|eyeline|eyelid/i.test(
+        `${auditMeshName} ${auditMaterialNames.join(' ')}`
+      );
+      const isBodyOrGarmentMesh =
+        /body|torso|chest|breast|hip|leg|foot|hand|glove|sock|stocking|shoe|bottom|top|skirt|pant|dress/i.test(
+          `${auditMeshName} ${auditMaterialNames.join(' ')}`
+        ) || auditMaterialNames.some((name) => /(?:^|[_\\s])CLOTH(?:[_\\s)]|$)/i.test(name));
+      if (isEyeCutoutMesh || isBodyOrGarmentMesh) {
+        const geometry = obj.geometry;
+        const morphDictionary = (obj as THREE.Mesh & {
+          morphTargetDictionary?: Record<string, number>;
+        }).morphTargetDictionary ?? {};
+        const morphNames = Object.keys(morphDictionary);
+        const positionMorphCount = geometry?.morphAttributes?.position?.length ?? 0;
+        const groups = geometry?.groups?.map((group: { materialIndex: number; start: number; count: number }) => ({
+          materialIndex: group.materialIndex,
+          start: group.start,
+          count: group.count,
+        })) ?? [];
+        const skinned = obj as THREE.SkinnedMesh;
+        const boneNames = skinned.isSkinnedMesh
+          ? (skinned.skeleton?.bones ?? []).map((bone) => bone?.name ?? '')
+          : [];
+        const materialAudit = mats.filter(Boolean).map((mat) => {
+          const material = mat as THREE.Material & Record<string, unknown> & {
+            map?: THREE.Texture | null;
+            alphaMap?: THREE.Texture | null;
+            opacity?: number;
+            alphaTest?: number;
+            depthWrite?: boolean;
+            isMToonMaterial?: boolean;
+          };
+          const describeTexture = (texture?: THREE.Texture | null) => {
+            if (!texture) return null;
+            const image = texture.image as {
+              width?: number; height?: number; naturalWidth?: number; naturalHeight?: number;
+            } | undefined;
+            return {
+              name: texture.name || '',
+              width: Number(image?.width ?? image?.naturalWidth ?? 0),
+              height: Number(image?.height ?? image?.naturalHeight ?? 0),
+              format: texture.format,
+              type: texture.type,
+              colorSpace: texture.colorSpace,
+              flipY: texture.flipY,
+              premultiplyAlpha: texture.premultiplyAlpha,
+              generateMipmaps: texture.generateMipmaps,
+            };
+          };
+          return {
+            name: material.name || '',
+            type: material.type,
+            isMToon: Boolean(material.isMToonMaterial),
+            transparent: material.transparent,
+            opacity: material.opacity,
+            alphaTest: material.alphaTest,
+            depthWrite: material.depthWrite,
+            side: material.side,
+            alphaMode: material.alphaMode ?? material._alphaMode ?? null,
+            alphaCutoff: material.alphaCutoff ?? material.alphaTest ?? null,
+            transparentWithZWrite: material.transparentWithZWrite ?? null,
+            renderQueue: material.renderQueue ?? null,
+            map: describeTexture(material.map),
+            alphaMap: describeTexture(material.alphaMap),
+            outlineWidthMode: material.outlineWidthMode ?? null,
+            outlineWidth: material.outlineWidth ?? null,
+            needsUpdate: material.version,
+          };
+        });
+        logDiagnostic(
+          'info',
+          isEyeCutoutMesh ? 'model-eye-material-audit' : 'model-fit-audit',
+          isEyeCutoutMesh
+            ? 'VRM eyelash/eyeline material and deformation audit'
+            : 'VRM body and garment geometry capability audit',
+          {
+            mesh: auditMeshName,
+            objectType: obj.type,
+            vertexCount: geometry?.attributes?.position?.count ?? 0,
+            indexCount: geometry?.index?.count ?? 0,
+            morphTargetCount: positionMorphCount,
+            morphTargetNames: morphNames.slice(0, 100),
+            morphTargetNamesTruncated: Math.max(0, morphNames.length - 100),
+            geometryGroups: groups.slice(0, 32),
+            geometryGroupsTruncated: Math.max(0, groups.length - 32),
+            skeletonBoneCount: skinned.isSkinnedMesh ? (skinned.skeleton?.bones?.length ?? 0) : 0,
+            skeletonBoneNames: isEyeCutoutMesh ? boneNames.slice(0, 80) : [],
+            materials: materialAudit,
+          }
+        );
+      }
+
       const isFaceOverlay = /cornea|tear|eyelash|highlight|shadowplane/i.test(
         obj.name || ''
       );
