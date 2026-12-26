@@ -3616,6 +3616,7 @@ function buildPairedBodyMasks(root: THREE.Group): void {
   const edgeB = new THREE.Vector3();
 
   for (const body of bodyMeshes) {
+    body.skeleton.update();
     const originalGeometry = body.geometry;
     body.userData.__sanctuaryPairedBodyMask = {
       originalGeometry,
@@ -3625,6 +3626,8 @@ function buildPairedBodyMasks(root: THREE.Group): void {
   }
 
   for (const garment of garmentMeshes) {
+    // Refresh skeleton matrices before sampling the deformed surface.
+    garment.skeleton.update();
     const garmentGeometry = garment.geometry;
     const garmentPosition = garmentGeometry.getAttribute('position');
     if (!garmentPosition) continue;
@@ -3644,9 +3647,9 @@ function buildPairedBodyMasks(root: THREE.Group): void {
       const ia = garmentIndex ? garmentIndex.getX(i) : i;
       const ib = garmentIndex ? garmentIndex.getX(i + 1) : i + 1;
       const ic = garmentIndex ? garmentIndex.getX(i + 2) : i + 2;
-      tmpA.fromBufferAttribute(garmentPosition, ia).applyMatrix4(garment.matrixWorld);
-      tmpB.fromBufferAttribute(garmentPosition, ib).applyMatrix4(garment.matrixWorld);
-      tmpC.fromBufferAttribute(garmentPosition, ic).applyMatrix4(garment.matrixWorld);
+      garment.getVertexPosition(ia, tmpA).applyMatrix4(garment.matrixWorld);
+      garment.getVertexPosition(ib, tmpB).applyMatrix4(garment.matrixWorld);
+      garment.getVertexPosition(ic, tmpC).applyMatrix4(garment.matrixWorld);
       edgeA.subVectors(tmpB, tmpA);
       edgeB.subVectors(tmpC, tmpA);
       faceNormal.crossVectors(edgeA, edgeB).normalize();
@@ -3678,7 +3681,7 @@ function buildPairedBodyMasks(root: THREE.Group): void {
         masks.set(garment, hidden);
       }
       const vertexCovered = (vertexIndex: number, bodyNormal: THREE.Vector3): boolean => {
-        const point = new THREE.Vector3().fromBufferAttribute(position, vertexIndex).applyMatrix4(body.matrixWorld);
+        const point = body.getVertexPosition(vertexIndex, new THREE.Vector3()).applyMatrix4(body.matrixWorld);
         const [cx, cy, cz] = cellOf(point);
         for (let dx = -2; dx <= 2; dx++) {
           for (let dy = -2; dy <= 2; dy++) {
@@ -3700,9 +3703,9 @@ function buildPairedBodyMasks(root: THREE.Group): void {
         const ia = index ? index.getX(i) : i;
         const ib = index ? index.getX(i + 1) : i + 1;
         const ic = index ? index.getX(i + 2) : i + 2;
-        tmpA.fromBufferAttribute(position, ia).applyMatrix4(body.matrixWorld);
-        tmpB.fromBufferAttribute(position, ib).applyMatrix4(body.matrixWorld);
-        tmpC.fromBufferAttribute(position, ic).applyMatrix4(body.matrixWorld);
+        body.getVertexPosition(ia, tmpA).applyMatrix4(body.matrixWorld);
+        body.getVertexPosition(ib, tmpB).applyMatrix4(body.matrixWorld);
+        body.getVertexPosition(ic, tmpC).applyMatrix4(body.matrixWorld);
         edgeA.subVectors(tmpB, tmpA);
         edgeB.subVectors(tmpC, tmpA);
         faceNormal.crossVectors(edgeA, edgeB).normalize();
@@ -3738,7 +3741,7 @@ function buildPairedBodyMasks(root: THREE.Group): void {
     hiddenBodyTriangleCount: totalHidden,
     coverageDistanceMeters: coverageDistance,
     boundaryRule: 'all-three-body-triangle-vertices-covered',
-    method: 'per-garment-world-space-surface-proximity',
+    method: 'per-garment-deformed-skinned-world-space-surface-proximity',
   });
 }
 
