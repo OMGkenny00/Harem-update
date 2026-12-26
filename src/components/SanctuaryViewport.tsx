@@ -30,6 +30,12 @@ import {
 } from '../engine/roomBuilder';
 import { applyExclusiveToggleValue, normalizeExclusiveToggleGroups } from '../engine/vrcfuryImport';
 import { MAX_SPAWNED_CHARACTERS, spawnOffsetForIndex } from '../engine/sceneInteraction';
+import {
+  hardenDepthOcclusionMesh,
+  isXrPermissionError,
+  requestXrSessionWithDepthFallback,
+  sessionHasDepthSensing,
+} from '../engine/xrDepthOcclusion';
 import { createVrLeftHandMenu, VrLeftHandMenu } from '../engine/vrPanel';
 import { logDiagnostic } from '../engine/diagnostics';
 import {
@@ -754,41 +760,18 @@ export const SanctuaryViewport = forwardRef<
           return 'unsupported';
         }
 
-        const sessionInit = {
-          optionalFeatures: [
-            'bounded-floor',
-            'local-floor',
-            'plane-detection',
-            'mesh-detection',
-            'hand-tracking',
-            'hit-test',
-          ],
-        } as XRSessionInit & {
-          depthSensing?: {
-            usagePreference: string[];
-            dataFormatPreference: string[];
-          };
-        };
-
-        // Depth sensing is optional so devices/browsers without the Quest
-        // Depth API continue to enter MR using the existing plane/mesh path.
-        if (mode === 'ar') {
-          sessionInit.optionalFeatures = [
-            ...(sessionInit.optionalFeatures ?? []),
-            'depth-sensing',
-          ];
-          sessionInit.depthSensing = {
-            usagePreference: ['gpu-optimized', 'cpu-optimized'],
-            dataFormatPreference: ['luminance-alpha', 'float32'],
-          };
-        }
-
         let session: XRSession;
+        let depthSensingRequested = false;
         try {
-          session = await navigator.xr.requestSession(sessionType, sessionInit);
+          const requested = await requestXrSessionWithDepthFallback(
+            (sessionMode, init) => navigator.xr!.requestSession(sessionMode, init),
+            sessionType,
+            mode === 'ar'
+          );
+          session = requested.session;
+          depthSensingRequested = requested.depthSensingRequested;
         } catch (err) {
-          const errName = (err as { name?: string } | null)?.name ?? '';
-          if (errName === 'NotAllowedError' || errName === 'SecurityError') {
+          if (isXrPermissionError(err)) {
             return 'needs_gesture';
           }
           throw err;
@@ -799,7 +782,7 @@ export const SanctuaryViewport = forwardRef<
         const enabledXrFeatures = (session as XRSession & { enabledFeatures?: Iterable<string> }).enabledFeatures;
         logDiagnostic('info', 'xr', 'XR session feature negotiation completed', {
           mode,
-          depthSensingRequested: mode === 'ar',
+          depthSensingRequested,
           depthSensingEnabled: enabledXrFeatures
             ? Array.from(enabledXrFeatures).includes('depth-sensing')
             : null,
@@ -2361,7 +2344,13 @@ export const SanctuaryViewport = forwardRef<
           camera.getWorldPosition(_camWorldPos);
         }
         physics.step(delta, elapsed, instances, _camWorldPos, handProbes);
+        if (eng.xrMode === 'ar') {
+          hardenDepthOcclusionMesh(renderer.xr.getDepthSensingMesh());
+        }
         renderer.render(scene, camera);
+        if (eng.xrMode === 'ar') {
+          hardenDepthOcclusionMesh(renderer.xr.getDepthSensingMesh());
+        }
       } catch (err) {
         console.error('Frame render/simulation error:', err);
       }

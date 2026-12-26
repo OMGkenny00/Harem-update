@@ -17,7 +17,11 @@
     "test:fbx-loader": "tsx tests/fbxLoaderDiagnostics.test.ts",
     "test:paired-mask": "tsx tests/pairedBodyMask.test.ts",
     "test:scene": "tsx tests/sceneInteraction.test.ts",
-    "test": "npm run test:vrcfury && npm run test:rig && npm run test:selection && npm run test:report && npm run test:fbx && npm run test:fbx-loader && tsx tests/diagnosticsFrameTiming.test.ts && npm run test:paired-mask && npm run test:scene"
+    "test:depth": "tsx tests/xrDepthOcclusion.test.ts",
+    "test:grounding": "tsx tests/sceneMeshGrounding.test.ts",
+    "test:scale": "tsx tests/sandboxScale.test.ts",
+    "test:grab": "tsx tests/grabFollow.test.ts",
+    "test": "npm run test:vrcfury && npm run test:rig && npm run test:selection && npm run test:report && npm run test:fbx && npm run test:fbx-loader && tsx tests/diagnosticsFrameTiming.test.ts && npm run test:paired-mask && npm run test:scene && npm run test:depth && npm run test:grounding && npm run test:scale && npm run test:grab"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

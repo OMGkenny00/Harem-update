@@ -35,9 +35,26 @@ import {
   clampChestScale,
   isFacialSleepMode,
   isWaistOnlyGrabMode,
+  maxGrabHeight,
+  minCharacterSupportY,
   shouldLookAtPlayerByDefault,
   usesDynamicRagdoll,
 } from './sandboxFeatures';
+import {
+  choosePreferredSurface,
+  createRaycastMesh,
+  disposeRaycastMesh,
+  isGlobalSceneMeshLabel,
+  isRoomShellMeshLabel,
+  raycastSupportSurface,
+  type SupportCandidate,
+} from './sceneMeshGrounding';
+import {
+  grabFollowMaxSpeed,
+  grabFollowStiffness,
+  shouldReanchorClothTip,
+  shouldResetClothRootVelocity,
+} from './grabFollow';
 
 export const COLLISION_GROUP_ENV = 1;
 const PART_GROUP_BIT: Record<RagdollPartKey, number> = {
@@ -565,8 +582,12 @@ export class SanctuaryPhysicsWorld {
   >();
   private readonly xrMeshBodies = new Map<
     object,
-    { body: CANNON.Body; obb: EnvBoxCollider; lastChanged: number }
+    { body: CANNON.Body; obb: EnvBoxCollider; lastChanged: number; raycastMesh: THREE.Mesh | null }
   >();
+  private xrGlobalMesh: THREE.Mesh | null = null;
+  private xrGlobalMeshKey: object | null = null;
+  private xrGlobalMeshChanged = -1;
+  private readonly xrRaycastMeshes: THREE.Mesh[] = [];
   private readonly xrShadowMat = new THREE.ShadowMaterial({ opacity: 0.34 });
   private contactShadowTex: THREE.CanvasTexture | null = null;
   private xrSyncTick = 0;
@@ -909,8 +930,14 @@ export class SanctuaryPhysicsWorld {
 
     this.xrMeshBodies.forEach((entry) => {
       this.world.removeBody(entry.body);
+      disposeRaycastMesh(entry.raycastMesh);
     });
     this.xrMeshBodies.clear();
+    disposeRaycastMesh(this.xrGlobalMesh);
+    this.xrGlobalMesh = null;
+    this.xrGlobalMeshKey = null;
+    this.xrGlobalMeshChanged = -1;
+    this.xrRaycastMeshes.length = 0;
 
     this.xrSyncTick = 0;
     this.roomScalePolygon = [];
@@ -918,6 +945,45 @@ export class SanctuaryPhysicsWorld {
     this.hasRoomScaleBounds = false;
     this.xrWallBounds = null;
     this.rebuildCombinedEnvColliders();
+  }
+
+  private upsertGlobalSceneMesh(
+    mesh: {
+      vertices: Float32Array;
+      indices: Uint32Array;
+      lastChangedTime: number;
+    },
+    pose: {
+      transform: {
+        position: { x: number; y: number; z: number };
+        orientation: { x: number; y: number; z: number; w: number };
+      };
+    }
+  ): void {
+    if (!mesh.indices || mesh.indices.length < 3) return;
+    if (
+      this.xrGlobalMesh &&
+      this.xrGlobalMeshKey === mesh &&
+      this.xrGlobalMeshChanged === mesh.lastChangedTime
+    ) {
+      return;
+    }
+    disposeRaycastMesh(this.xrGlobalMesh);
+    this.xrGlobalMesh = createRaycastMesh(mesh.vertices, mesh.indices, pose, 'global-mesh');
+    this.xrGlobalMeshKey = mesh;
+    this.xrGlobalMeshChanged = mesh.lastChangedTime;
+  }
+
+  private rebuildXrRaycastMeshes(): void {
+    this.xrRaycastMeshes.length = 0;
+    if (this.xrGlobalMesh) this.xrRaycastMeshes.push(this.xrGlobalMesh);
+    this.xrMeshBodies.forEach((entry) => {
+      if (entry.raycastMesh) this.xrRaycastMeshes.push(entry.raycastMesh);
+    });
+  }
+
+  public getSceneRaycastMeshes(): THREE.Mesh[] {
+    return this.xrRaycastMeshes;
   }
 
   private clampInsideRoomPolygon(
@@ -1423,13 +1489,26 @@ export class SanctuaryPhysicsWorld {
 
         if (existing) {
           this.world.removeBody(existing.body);
+          disposeRaycastMesh(existing.raycastMesh);
           this.xrMeshBodies.delete(mesh);
           changed = true;
         }
 
         const label = (mesh.semanticLabel ?? '').toLowerCase().trim();
-        // Skip Quest global room shell ("global mesh" / "global_mesh" / "other"), walls, floor, ceiling, doors, windows!
-        if (/global[\s_-]?mesh|room|wall|floor|ceiling|door|window|other/.test(label)) {
+        if (isGlobalSceneMeshLabel(label)) {
+          if (
+            this.xrGlobalMesh &&
+            this.xrGlobalMeshKey === mesh &&
+            this.xrGlobalMeshChanged === mesh.lastChangedTime
+          ) {
+            return;
+          }
+          this.upsertGlobalSceneMesh(mesh, pose);
+          changed = true;
+          return;
+        }
+        // Keep room shells out of solid physics boxes; furniture still becomes an OBB.
+        if (isRoomShellMeshLabel(label)) {
           return;
         }
 
@@ -1516,10 +1595,15 @@ export class SanctuaryPhysicsWorld {
           isWall: false,
         };
 
+        const raycastMesh =
+          mesh.indices && mesh.indices.length >= 3
+            ? createRaycastMesh(mesh.vertices, mesh.indices, pose, 'furniture-mesh')
+            : null;
         this.xrMeshBodies.set(mesh, {
           body,
           obb,
           lastChanged: mesh.lastChangedTime,
+          raycastMesh,
         });
         changed = true;
       });
@@ -1527,10 +1611,21 @@ export class SanctuaryPhysicsWorld {
       Array.from(this.xrMeshBodies.entries()).forEach(([mesh, entry]) => {
         if (!seenMeshes.has(mesh)) {
           this.world.removeBody(entry.body);
+          disposeRaycastMesh(entry.raycastMesh);
           this.xrMeshBodies.delete(mesh);
           changed = true;
         }
       });
+      if (this.xrGlobalMeshKey && !seenMeshes.has(this.xrGlobalMeshKey)) {
+        disposeRaycastMesh(this.xrGlobalMesh);
+        this.xrGlobalMesh = null;
+        this.xrGlobalMeshKey = null;
+        this.xrGlobalMeshChanged = -1;
+        changed = true;
+      }
+      this.rebuildXrRaycastMeshes();
+    } else {
+      this.rebuildXrRaycastMeshes();
     }
 
     if (changed) {
@@ -2944,7 +3039,7 @@ export class SanctuaryPhysicsWorld {
         } else {
           ALL_PART_KEYS.forEach((k) => {
             bodies[k].position.x += fixX;
-            bodies[k].position.y = Math.max(0.04, bodies[k].position.y + fixY);
+            bodies[k].position.y = Math.max(0.012, bodies[k].position.y + fixY);
             bodies[k].position.z += fixZ;
           });
           visualRoot.position.x += fixX;
@@ -3399,8 +3494,8 @@ export class SanctuaryPhysicsWorld {
         applyRot(grab.startPartQuat);
       }
     });
-    if (inst.bodies.pelvis.position.y < 0.04) {
-      inst.bodies.pelvis.position.y = 0.04;
+    if (inst.bodies.pelvis.position.y < minCharacterSupportY(inst.scale)) {
+      inst.bodies.pelvis.position.y = minCharacterSupportY(inst.scale);
     }
     inst.bodies.pelvis.quaternion.set(
       inst.poseRootQuat.x,
@@ -3550,7 +3645,7 @@ export class SanctuaryPhysicsWorld {
       if (usesDynamicRagdoll(inst.mode) && k !== 'pelvis') {
         b.position.set(
           px + (b.position.x - px) * ratio,
-          Math.max(0.05, py + (b.position.y - py) * ratio),
+          Math.max(minCharacterSupportY(clamped), py + (b.position.y - py) * ratio),
           pz + (b.position.z - pz) * ratio
         );
         if (inst.pinnedParts.has(k)) {
@@ -3573,10 +3668,12 @@ export class SanctuaryPhysicsWorld {
     });
 
     if (!usesDynamicRagdoll(inst.mode)) {
-      if (inst.bodies.pelvis.position.y < 0.04) {
-        inst.bodies.pelvis.position.y = 0.04;
+      const minY = minCharacterSupportY(clamped);
+      if (inst.bodies.pelvis.position.y < minY) {
+        inst.bodies.pelvis.position.y = minY;
       }
     }
+    this.reanchorClothBones(inst, true);
     this.applyChestScale(inst);
   }
 
@@ -3605,12 +3702,90 @@ export class SanctuaryPhysicsWorld {
     }
   }
 
+  private collectSupportCandidates(originX: number, originZ: number): SupportCandidate[] {
+    const candidates: SupportCandidate[] = [
+      {
+        x: originX,
+        y: 0,
+        z: originZ,
+        kind: 'floor',
+        footprint: 2.4,
+        source: 'floor',
+      },
+    ];
+    for (let i = 0; i < this.allEnvBoxes.length; i++) {
+      const box = this.allEnvBoxes[i];
+      if (box.isWall) continue;
+      _obbPushLocal.set(0, box.halfExtents.y, 0);
+      _obbPushLocal.applyQuaternion(box.quat).add(box.center);
+      candidates.push({
+        x: box.center.x,
+        y: _obbPushLocal.y,
+        z: box.center.z,
+        kind: _obbPushLocal.y > 0.1 ? 'furniture' : 'floor',
+        footprint: Math.max(box.halfExtents.x, box.halfExtents.z) * 2,
+        source: 'plane',
+      });
+    }
+    const meshSamples: Array<[number, number]> = [
+      [originX, originZ],
+      [originX + 0.45, originZ],
+      [originX - 0.45, originZ],
+      [originX, originZ + 0.45],
+      [originX, originZ - 0.45],
+    ];
+    for (const [sx, sz] of meshSamples) {
+      const hit = raycastSupportSurface(this.xrRaycastMeshes, sx, sz, 2.1, 4.8);
+      if (!hit) continue;
+      candidates.push({
+        x: hit.point.x,
+        y: hit.point.y,
+        z: hit.point.z,
+        kind: hit.kind,
+        footprint: hit.kind === 'floor' ? 2.2 : 0.7,
+        source: hit.source,
+      });
+    }
+    return candidates;
+  }
+
   public placeCharacterOnSurface(
     inst: PhysicsCharacterInstance,
     theme: RoomTheme = 'loft'
   ): void {
     const pelvis = inst.bodies.pelvis;
-    const surfaceY = this.getSurfaceHeightUnder(pelvis.position.x, Math.max(pelvis.position.y, 1.2), pelvis.position.z);
+    const currentY = this.getSurfaceHeightUnder(pelvis.position.x, Math.max(pelvis.position.y, 1.2), pelvis.position.z);
+    const current: SupportCandidate = {
+      x: pelvis.position.x,
+      y: currentY,
+      z: pelvis.position.z,
+      kind: currentY > 0.1 ? 'furniture' : 'floor',
+      footprint: currentY > 0.1 ? 0.7 : 2.4,
+      source: this.xrGlobalMesh ? 'global-mesh' : currentY > 0.1 ? 'plane' : 'floor',
+    };
+    const preferred = choosePreferredSurface(
+      inst.scale,
+      current,
+      this.collectSupportCandidates(pelvis.position.x, pelvis.position.z)
+    );
+    if (Math.hypot(preferred.x - pelvis.position.x, preferred.z - pelvis.position.z) > 0.02) {
+      const dx = preferred.x - pelvis.position.x;
+      const dz = preferred.z - pelvis.position.z;
+      if (usesDynamicRagdoll(inst.mode)) {
+        ALL_PART_KEYS.forEach((key) => {
+          inst.bodies[key].position.x += dx;
+          inst.bodies[key].position.z += dz;
+        });
+      } else {
+        pelvis.position.x = preferred.x;
+        pelvis.position.z = preferred.z;
+      }
+    }
+    const surfaceY = this.getSurfaceHeightUnder(
+      pelvis.position.x,
+      Math.max(pelvis.position.y, preferred.y + 0.4, 1.2),
+      pelvis.position.z
+    );
     const targetY = surfaceY + this.getPoseFloorOffset(inst);
     if (usesDynamicRagdoll(inst.mode)) {
       const lift = targetY - pelvis.position.y;
@@ -3722,6 +3897,7 @@ export class SanctuaryPhysicsWorld {
     inst.poseDropping = false;
     inst.poseDropVelY = 0;
     inst.sleepCalmAccum = 0;
+    this.reanchorClothBones(inst, false);
 
     if (partKey === 'moveRing') {
       // Whole-body floor ring translation in both Sleep and Pose modes!
@@ -3926,8 +4102,9 @@ export class SanctuaryPhysicsWorld {
         pelvis.collisionFilterMask = 0;
         pelvis.velocity.set(0, 0, 0);
         pelvis.angularVelocity.set(0, 0, 0);
-        if (pelvis.position.y < 0.04) {
-          pelvis.position.y = 0.04;
+        const minY = minCharacterSupportY(inst.scale);
+        if (pelvis.position.y < minY) {
+          pelvis.position.y = minY;
         }
         if (entry.wasPinMode || this.grabBehavior === 'pin') {
           inst.pinnedParts.add(heldKey);
@@ -3951,6 +4128,8 @@ export class SanctuaryPhysicsWorld {
       if (e.instance.instanceId === inst.instanceId) stillGrabbed = id;
     });
     inst.grabbedBy = stillGrabbed;
+    this.reanchorClothBones(inst, false);
+    refreshAvatarSkeletons(inst.visualRoot);
   }
 
   public removeCharacter(
@@ -4904,7 +5083,49 @@ export class SanctuaryPhysicsWorld {
     }
   }
 
+  private reanchorClothBones(inst: PhysicsCharacterInstance, snapToRest: boolean): void {
+    if (inst.clothBones.length === 0) return;
+    inst.visualRoot.updateMatrixWorld(true);
+    const grabbing = Boolean(inst.grabbedBy);
+    for (let i = 0; i < inst.clothBones.length; i++) {
+      const cb = inst.clothBones[i];
+      if (!cb.bone.parent) continue;
+      cb.bone.getWorldPosition(_clothCurPos);
+      cb.bone.parent.getWorldQuaternion(_tmpParentWorldQ);
+      _clothRestW.copy(cb.localHangDir).applyQuaternion(_tmpParentWorldQ);
+      const targetLen = cb.boneLen * inst.scale;
+      _clothRestTipW.copy(_clothCurPos).addScaledVector(_clothRestW, targetLen);
+      const tipDistance = cb.tipPosW.distanceTo(_clothCurPos);
+      const rootDelta = cb.prevRootPosW.distanceTo(_clothCurPos);
+      if (
+        snapToRest ||
+        shouldReanchorClothTip({
+          boneLen: cb.boneLen,
+          scale: inst.scale,
+          grabbing,
+          tipDistance,
+        }) ||
+        shouldResetClothRootVelocity(rootDelta, inst.scale, grabbing)
+      ) {
+        cb.tipPosW.copy(_clothRestTipW);
+        cb.tipVelW.set(0, 0, 0);
+      }
+      cb.prevRootPosW.copy(_clothCurPos);
+    }
+  }
+
   private getSurfaceHeightUnder(x: number, y: number, z: number): number {
+    const meshHit = raycastSupportSurface(
+      this.xrRaycastMeshes,
+      x,
+      z,
+      Math.max(y + 0.28, 1.65),
+      5.2
+    );
+    if (meshHit && meshHit.point.y <= y + 0.08) {
+      return Math.max(0, meshHit.point.y);
+    }
+
     _rayFrom.set(x, y + 0.18, z);
     _rayTo.set(x, -0.5, z);
     _rayHit.reset();
@@ -5200,7 +5421,7 @@ export class SanctuaryPhysicsWorld {
             const surfY = this.getSurfaceHeightUnder(b.position.x, b.position.y, b.position.z);
             b.position.set(
               b.position.x + _pushOtherA.x * pushMag,
-              Math.max(Math.max(0.04, surfY + 0.016), b.position.y + _pushOtherA.y * pushMag),
+              Math.max(Math.max(minCharacterSupportY(inst.scale), surfY + 0.016), b.position.y + _pushOtherA.y * pushMag),
               b.position.z + _pushOtherA.z * pushMag
             );
 
@@ -5405,8 +5626,8 @@ export class SanctuaryPhysicsWorld {
     } else if (!holdingRoot && pelvis.position.y < targetLandY - 0.008) {
       // Smoothly climb onto furniture/bed surfaces instead of clipping through mattresses
       pelvis.position.y = Math.min(targetLandY, pelvis.position.y + Math.max(0.02, delta * 3.8));
-    } else if (pelvis.position.y < Math.max(0.04, surfaceY + 0.04)) {
-      pelvis.position.y = Math.max(0.04, surfaceY + 0.04);
+    } else if (pelvis.position.y < Math.max(minCharacterSupportY(inst.scale), surfaceY + minCharacterSupportY(inst.scale))) {
+      pelvis.position.y = Math.max(minCharacterSupportY(inst.scale), surfaceY + minCharacterSupportY(inst.scale));
     }
 
     return surfaceY;
@@ -5437,7 +5658,11 @@ export class SanctuaryPhysicsWorld {
       if (grab.partKey === 'moveRing') {
         const pelvis = inst.bodies.pelvis;
         const desiredX = grab.targetPos.x - grab.offset.x;
-        const desiredY = THREE.MathUtils.clamp(grab.targetPos.y - grab.offset.y, 0.04, 2.25);
+        const desiredY = THREE.MathUtils.clamp(
+          grab.targetPos.y - grab.offset.y,
+          minCharacterSupportY(inst.scale),
+          maxGrabHeight(inst.scale)
+        );
         const desiredZ = grab.targetPos.z - grab.offset.z;
         const clampedXZ = { x: desiredX, z: desiredZ };
         this.clampHorizontalInPlace(clampedXZ, 0.34 * inst.scale, this.currentTheme);
@@ -5462,7 +5687,7 @@ export class SanctuaryPhysicsWorld {
             const pk = ALL_PART_KEYS[p];
             const pb = inst.bodies[pk];
             pb.position.x += dx;
-            pb.position.y = Math.max(0.04, pb.position.y + dy);
+            pb.position.y = Math.max(minCharacterSupportY(inst.scale), pb.position.y + dy);
             pb.position.z += dz;
             this.clampHorizontalInPlace(pb.position, 0.16 * inst.scale, this.currentTheme);
             pb.velocity.set(0, 0, 0);
@@ -5494,7 +5719,11 @@ export class SanctuaryPhysicsWorld {
                 const pb = inst.bodies[pk];
                 _tmpVec.set(pb.position.x - px, pb.position.y - py, pb.position.z - pz);
                 _tmpVec.applyQuaternion(_tmpQuat);
-                pb.position.set(px + _tmpVec.x, Math.max(0.04, py + _tmpVec.y), pz + _tmpVec.z);
+                pb.position.set(
+                  px + _tmpVec.x,
+                  Math.max(minCharacterSupportY(inst.scale), py + _tmpVec.y),
+                  pz + _tmpVec.z
+                );
                 this.clampHorizontalInPlace(pb.position, 0.16 * inst.scale, this.currentTheme);
                 _tmpThrustQuat.set(pb.quaternion.x, pb.quaternion.y, pb.quaternion.z, pb.quaternion.w);
                 _tmpThrustQuat.premultiply(_tmpQuat).normalize();
@@ -5522,7 +5751,7 @@ export class SanctuaryPhysicsWorld {
       const heldKey = grab.partKey;
       const b = inst.bodies[heldKey];
       const desiredX = grab.targetPos.x - grab.offset.x;
-      const desiredY = Math.max(0.04, grab.targetPos.y - grab.offset.y);
+      const desiredY = Math.max(minCharacterSupportY(inst.scale), grab.targetPos.y - grab.offset.y);
       const desiredZ = grab.targetPos.z - grab.offset.z;
 
       if (!usesDynamicRagdoll(inst.mode) && heldKey !== 'pelvis') {
@@ -5574,9 +5803,11 @@ export class SanctuaryPhysicsWorld {
           heldKey === 'pelvis' || heldKey === 'torso' ? 1.5 : 1.1;
         _cannonLiftVec.set(0, b.mass * 9.81 * liftMult, 0);
         b.applyForce(_cannonLiftVec, _cannonZeroVec);
-        const vx = THREE.MathUtils.clamp((desiredX - b.position.x) * 14, -5.5, 5.5);
-        const vy = THREE.MathUtils.clamp((desiredY - b.position.y) * 14, -5.5, 5.5);
-        const vz = THREE.MathUtils.clamp((desiredZ - b.position.z) * 14, -5.5, 5.5);
+        const followK = grabFollowStiffness(inst.scale);
+        const followMax = grabFollowMaxSpeed(inst.scale);
+        const vx = THREE.MathUtils.clamp((desiredX - b.position.x) * followK, -followMax, followMax);
+        const vy = THREE.MathUtils.clamp((desiredY - b.position.y) * followK, -followMax, followMax);
+        const vz = THREE.MathUtils.clamp((desiredZ - b.position.z) * followK, -followMax, followMax);
         b.velocity.set(vx, vy, vz);
 
         if (rotDeltaQ && heldKey !== 'pelvis') {
@@ -6552,6 +6783,9 @@ export class SanctuaryPhysicsWorld {
 
       this.applyChestScale(inst);
       refreshAvatarSkeletons(inst.visualRoot);
+      if (inst.grabbedBy) {
+        this.reanchorClothBones(inst, false);
+      }
 
       if (!usesDynamicRagdoll(inst.mode)) {
         // Sync kinematic limb collider midpoints & orientations cleanly to posed bones
@@ -6725,10 +6959,20 @@ export class SanctuaryPhysicsWorld {
           }
           const boneSpeed = _clothRootVel.length();
 
-          // Initialize or re-anchor tip if teleported abnormally far
-          if (cb.tipPosW.distanceToSquared(_clothCurPos) > Math.max(0.4, targetLen * 6) ** 2) {
+          const grabbingCloth = Boolean(inst.grabbedBy);
+          const tipDistance = cb.tipPosW.distanceTo(_clothCurPos);
+          if (
+            shouldReanchorClothTip({
+              boneLen: cb.boneLen,
+              scale: inst.scale,
+              grabbing: grabbingCloth,
+              tipDistance,
+            }) ||
+            shouldResetClothRootVelocity(_clothRootVel.length() * dt, inst.scale, grabbingCloth)
+          ) {
             cb.tipPosW.copy(_clothRestTipW);
             cb.tipVelW.set(0, 0, 0);
+            _clothRootVel.set(0, 0, 0);
           }
 
           const isHairOrCloth = cb.kind === 'hair' || cb.kind === 'cloth';
@@ -6900,6 +7144,10 @@ export class SanctuaryPhysicsWorld {
             );
           }
         }
+      }
+
+      if (inst.clothBones.length > 0) {
+        refreshAvatarSkeletons(inst.visualRoot);
       }
 
       // 3b) Update automatic toggle/mesh-level Hair, Cloth, Boob & Butt Soft-Body Shader Springs
