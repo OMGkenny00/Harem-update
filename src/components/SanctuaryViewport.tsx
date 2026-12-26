@@ -1435,6 +1435,12 @@ export const SanctuaryViewport = forwardRef<
           celShaded: !prev.celShaded,
         }));
       },
+      onToggleDepthOcclusion: () => {
+        propsRef.current.onRoomChange((prev) => ({
+          ...prev,
+          depthOcclusion: prev.depthOcclusion === false,
+        }));
+      },
       onSetRoomTheme: (theme: RoomTheme) => {
         propsRef.current.onRoomChange((prev) => ({ ...prev, theme }));
       },
@@ -2345,11 +2351,15 @@ export const SanctuaryViewport = forwardRef<
         }
         physics.step(delta, elapsed, instances, _camWorldPos, handProbes);
         if (eng.xrMode === 'ar') {
-          hardenDepthOcclusionMesh(renderer.xr.getDepthSensingMesh());
+          const depthMesh = renderer.xr.getDepthSensingMesh();
+          hardenDepthOcclusionMesh(depthMesh);
+          if (depthMesh) depthMesh.visible = propsRef.current.room.depthOcclusion !== false;
         }
         renderer.render(scene, camera);
         if (eng.xrMode === 'ar') {
-          hardenDepthOcclusionMesh(renderer.xr.getDepthSensingMesh());
+          const depthMesh = renderer.xr.getDepthSensingMesh();
+          hardenDepthOcclusionMesh(depthMesh);
+          if (depthMesh) depthMesh.visible = propsRef.current.room.depthOcclusion !== false;
         }
       } catch (err) {
         console.error('Frame render/simulation error:', err);

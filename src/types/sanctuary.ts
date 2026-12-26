@@ -253,6 +253,7 @@ export interface RoomState {
   grabBehavior: GrabBehavior;
   grabReach: GrabReach;
   celShaded: boolean;
+  depthOcclusion?: boolean;
 }
 
 export interface XrSupportStatus {
@@ -268,4 +269,5 @@ export const INITIAL_ROOM_STATE: RoomState = {
   grabBehavior: 'physics',
   grabReach: 'far',
   celShaded: false,
+  depthOcclusion: true,
 };

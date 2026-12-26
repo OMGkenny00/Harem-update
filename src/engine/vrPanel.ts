@@ -68,6 +68,7 @@ export interface VrPanelCallbacks {
   onResetPose: (instanceId: string) => void;
   onToggleLookAtPlayer: (instanceId: string) => void;
   onToggleCelShaded: () => void;
+  onToggleDepthOcclusion: () => void;
   onSetRoomTheme: (theme: RoomTheme) => void;
   onExitVr: () => void;
 }
@@ -1239,6 +1240,20 @@ export function createVrLeftHandMenu(
         '#ec4899',
         callbacks.onToggleCelShaded,
         21
+      );
+
+      drawBtn(
+        'depth-occlusion-toggle',
+        28,
+        contentTop + 316,
+        964,
+        58,
+        room.depthOcclusion === false ? 'Depth Occlusion: OFF' : 'Depth Occlusion: ON',
+        room.depthOcclusion !== false,
+        '#14b8a6',
+        callbacks.onToggleDepthOcclusion,
+        20,
+        room.depthOcclusion !== false
       );
     }
 
